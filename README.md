@@ -689,6 +689,36 @@ Navigate to **http://localhost:5000/swagger**
 
 ## Environment Variables
 
+### Configuration Paths, Precedence, and Validation
+
+Use [`SmartMicrobus.API/Configurations/appsettings.example.json`](SmartMicrobus.API/Configurations/appsettings.example.json) as a template. Set a SQL Server connection with an explicit database, a random JWT key of at least 32 UTF-8 bytes and a separate Base64-encoded 16, 24 or 32-byte AES key. Specify whole minutes between 1 and 43,200 for JWTs and between 1 and 525,600 for refresh tokens. The OSRM route prefix must end in `/` with no query or fragment.
+
+The API excludes both root and `Configurations/` settings files from build and publish output. Mount files explicitly when deploying and restart after changing settings.
+
+All configuration JSON files are optional and load in the following precedence order (later sources override earlier ones):
+
+1. `appsettings.json` (content root, optional)
+2. `appsettings.{EnvironmentName}.json` (content root, optional)
+3. `Configurations/appsettings.json` (legacy path under content root, optional)
+4. `Configurations/appsettings.{EnvironmentName}.json` (legacy path under content root, optional)
+5. User Secrets (Development only, when configured)
+6. Environment variables (use `__` for nested keys, e.g. `ConnectionStrings__DefaultConnection`, `Jwt__Key`, `Jwt__Audiences__0`, `QrToken__AesKey`, `Osrm__BaseUrl`, `CustomWhatsApp__ApiUrl`, `CustomWhatsApp__Token`)
+7. Command-line arguments (highest precedence)
+
+Startup validates required keys before registering database or Hangfire services and reports invalid field names only (never values or secrets). To validate configuration and exit immediately without starting the server or connecting to the database:
+
+```bash
+dotnet run --project SmartMicrobus.API -- --validate-config
+```
+
+Or against a published binary:
+
+```bash
+dotnet SmartMicrobus.API.dll --validate-config
+```
+
+After a Release build, run `pwsh -File tests/StartupConfiguration.Tests.ps1` with PowerShell 7.3 or later to exercise validation and precedence without a database.
+
 | Variable                               | Default              | Description           |
 | :------------------------------------- | :------------------- | :-------------------- |
 | `ASPNETCORE_ENVIRONMENT`               | Production           | Runtime environment   |

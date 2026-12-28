@@ -36,6 +36,8 @@
     <Content Update="wwwroot\Wasla.apk">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </Content>
+    <Content Update="appsettings*.json;Configurations\appsettings*.json"
+             CopyToOutputDirectory="Never" CopyToPublishDirectory="Never" />
   </ItemGroup>
 	
   <ItemGroup>

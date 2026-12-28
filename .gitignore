@@ -410,11 +410,8 @@ FodyWeavers.xsd
 # JetBrains Rider
 *.sln.iml
 .vs/
-# **/appsettings.json
-# **/appsettings.Development.json
-# **/appsettings.Production.json
-/SmartMicrobus.API/Configurations/appsettings.json
-/SmartMicrobus.API/Configurations/appsettings.Development.json
-/SmartMicrobus.API/Configurations/appsettings.Production.json
+/SmartMicrobus.API/appsettings*.json
+/SmartMicrobus.API/Configurations/appsettings*.json
+!/SmartMicrobus.API/Configurations/appsettings.example.json
 /SmartMicrobus.API/DataSeeder.cs
 /SmartMicrobus.API/wwwroot/Wasla.apk
