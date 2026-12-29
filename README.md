@@ -580,7 +580,21 @@ sequenceDiagram
 | Job                    | Schedule                     | Description                                                  |
 | :--------------------- | :--------------------------- | :----------------------------------------------------------- |
 | **Daily Queue Reset**  | Midnight in `Africa/Cairo` | Resets counters only for empty queues. Waiting drivers keep their order and join times. |
-| **Trip Auto-Complete** | Delayed (per trip)           | Marks trip as Completed after estimated travel time          |
+| **Trip overdue check** | At the estimated arrival time | Marks the specific trip overdue once if it is still open. |
+| **Trip reconciliation** | Every five minutes | Retries missing schedules and flags overdue trips even if the original job disappeared. |
+
+Checkout saves a UTC deadline using 30 km/h, then schedules the check after commit. A trip stays `Started` until the driver ends it manually or staff check the same driver and bus into the destination's outbound queue. If the return route is missing, the driver can still end the trip manually. Overdue trips stay out of completed history and earnings.
+
+Use this query to review open trips that are past due or have no recorded deadline. Older trips keep their unknown deadline until an operator verifies their state.
+
+```sql
+SELECT Id, DriverId, MicrobusId, RouteId, StartedAt, ExpectedEndAt, OverdueAt, ScheduledJobId
+FROM dbo.Trips
+WHERE Status = 1 AND (ExpectedEndAt IS NULL OR ExpectedEndAt <= SYSUTCDATETIME())
+ORDER BY StartedAt;
+```
+
+Before upgrading a supported database, pause writers and old workers, verify a restorable backup and inventory open trips, scheduled jobs and retries. The migration stops on multiple started trips for a driver or vehicle. Resolve conflicts from verified records. After setup, start compatible workers and check reconciliation. Legacy `EndTripAsync(driverId)` jobs log and return without changing trips. Keep that handler until pending jobs and retries have drained. On rollback, keep workers stopped while restoring the matching application and database together.
 
 ---
 

@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.IdentityModel.Tokens;
 using SmartMicrobus.Core.Domain.Options;
 using SmartMicrobus.Core.Enums;
@@ -152,6 +153,7 @@ namespace SmartMicrobus.Core
             services.Configure<WhatsAppSettings>(configuration.GetSection("WhatsAppSettings"));
             services.Configure<CustomWhatsAppSettings>(configuration.GetSection("CustomWhatsApp"));
             services.AddHttpClient<IWhatsAppService, WhatsAppService>();
+            services.TryAddSingleton(TimeProvider.System);
             services.AddSingleton<IImageService, ImageService>();
             services.AddScoped<IJwtService, JwtService>();
             services.AddScoped<IAuthService, AuthService>();

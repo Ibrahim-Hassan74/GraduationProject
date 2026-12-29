@@ -49,7 +49,7 @@ dotnet package list --project Wasla.sln --vulnerable --include-transitive
 
 For the database suite, run `pwsh -File tests/DatabaseSetup.Tests.ps1 -EfTool dotnet-ef` after the Release build with Docker running. It starts a disposable SQL Server 2022 on a random loopback port with synthetic credentials. Omitting `-EfTool` skips the two historical database fixtures.
 
-Run `dotnet test tests/SmartMicrobus.SqlTests -c Release` to exercise queue concurrency, service behavior and migration round trips. This separate project starts and removes a SQL Server 2022 container. It uses an isolated database per scenario and a separate scope per operation.
+Run `dotnet test tests/SmartMicrobus.SqlTests -c Release` to exercise queue concurrency, trip completion races, timer replay, scheduling recovery and migration round trips. This separate project starts and removes a SQL Server 2022 container. It uses an isolated database per scenario and a separate scope per operation. A controlled clock and a recording Hangfire client simulate missed and duplicate jobs.
 
 ## Branch Naming Convention
 

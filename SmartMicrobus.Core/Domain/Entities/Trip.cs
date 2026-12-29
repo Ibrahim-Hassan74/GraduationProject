@@ -18,6 +18,10 @@ namespace SmartMicrobus.Core.Domain.Entities
 
         public DateTimeOffset StartedAt { get; set; }
         public DateTimeOffset? EndedAt { get; set; }
+        public DateTimeOffset? ExpectedEndAt { get; set; }
+        public DateTimeOffset? OverdueAt { get; set; }
+        public string? ScheduledJobId { get; set; }
+        public string? CompletionReason { get; set; }
 
         public int PassengerCount { get; set; }
         public double DistanceKm { get; set; }

@@ -1,5 +1,4 @@
 ﻿using AutoMapper;
-using Hangfire;
 using Microsoft.Extensions.Localization;
 using SmartMicrobus.Core.Domain.Entities;
 using SmartMicrobus.Core.DTO.Common;
@@ -13,12 +12,13 @@ using SmartMicrobus.Core.ServiceContracts.Notification;
 using SmartMicrobus.Core.ServiceContracts.Route;
 using SmartMicrobus.Core.ServiceContracts.Staff;
 using SmartMicrobus.Core.Services.Common;
-using MyRoute = SmartMicrobus.Core.Domain.Entities.Route;
 
 namespace SmartMicrobus.Core.Services.Staff
 {
     public class StaffService : IStaffService
     {
+        private const double MinBusSpeedKmPerHour = 30;
+
         private readonly IUnitOfWork _unitOfWork;
         private readonly IMicrobusRepository _microbusRepository;
         private readonly IQueueRepository _queueRepository;
@@ -30,8 +30,9 @@ namespace SmartMicrobus.Core.Services.Staff
         private readonly IRouteRepository _routeRepository;
         private readonly IStringLocalizer<StaffService> _localizer;
         private readonly DriverDashboardRealtimeService _dashboardRealtimeService;
-        private readonly IBackgroundJobClient _backgroundJobClient;
+        private readonly ITripService _tripService;
         private readonly IRouteTrackingNotificationService _routeTrackingNotificationService;
+        private readonly TimeProvider _timeProvider;
 
         public StaffService(IUnitOfWork unitOfWork,
             IQueueNotificationService queueNotificationService,
@@ -39,8 +40,9 @@ namespace SmartMicrobus.Core.Services.Staff
             IQrTokenService qrTokenService,
             IStringLocalizer<StaffService> localizer,
             DriverDashboardRealtimeService dashboardRealtimeService,
-            IBackgroundJobClient backgroundJobClient,
-            IRouteTrackingNotificationService routeTrackingNotificationService)
+            ITripService tripService,
+            IRouteTrackingNotificationService routeTrackingNotificationService,
+            TimeProvider timeProvider)
         {
             _unitOfWork = unitOfWork;
             _microbusRepository = _unitOfWork.MicrobusRepository;
@@ -53,8 +55,9 @@ namespace SmartMicrobus.Core.Services.Staff
             _routeRepository = _unitOfWork.RouteRepository;
             _localizer = localizer;
             _dashboardRealtimeService = dashboardRealtimeService;
-            _backgroundJobClient = backgroundJobClient;
+            _tripService = tripService;
             _routeTrackingNotificationService = routeTrackingNotificationService;
+            _timeProvider = timeProvider;
         }
 
         public async Task<ApiResponse> CheckInAtGateAsync(string qrCode, Guid stationId)
@@ -69,7 +72,7 @@ namespace SmartMicrobus.Core.Services.Staff
             Guid committedRouteId = Guid.Empty;
             Guid committedFromStationId = Guid.Empty;
             Guid committedToStationId = Guid.Empty;
-            Guid? endedTripRouteId = null;
+            Trip? endedTrip = null;
             QueueItemResponse? queueResponse = null;
 
             try
@@ -77,6 +80,9 @@ namespace SmartMicrobus.Core.Services.Staff
                 await _unitOfWork.ExecuteInTransactionAsync(async () =>
                 {
                     _unitOfWork.ClearTracker();
+                    failureResponse = null;
+                    endedTrip = null;
+                    queueResponse = null;
 
                     var driver = await _unitOfWork.DriverRepository.LockByIdAsync(payload.DriverId);
                     if (driver == null)
@@ -132,14 +138,46 @@ namespace SmartMicrobus.Core.Services.Staff
                         return;
                     }
 
-                    var now = DateTimeOffset.UtcNow;
+                    var now = _timeProvider.GetUtcNow();
 
-                    var activeTrip = await _tripRepository.GetActiveTripAsync(payload.DriverId);
-                    if (activeTrip != null)
+                    var startedTrips = await _tripRepository.GetStartedTripsForDriverOrMicrobusAsync(
+                        payload.DriverId,
+                        payload.MicrobusId);
+
+                    if (startedTrips.Count > 1)
                     {
-                        activeTrip.Status = TripStatus.Completed;
-                        activeTrip.EndedAt = now;
-                        endedTripRouteId = activeTrip.RouteId;
+                        failureResponse = ApiResponseFactory.Conflict(_localizer["ActiveTripArrivalMismatch"]);
+                        return;
+                    }
+
+                    if (startedTrips.Count == 1)
+                    {
+                        var activeTrip = startedTrips[0];
+                        if (activeTrip.DriverId != payload.DriverId ||
+                            activeTrip.MicrobusId != payload.MicrobusId ||
+                            activeTrip.Route == null ||
+                            activeTrip.Route.ToStationId != stationId)
+                        {
+                            failureResponse = ApiResponseFactory.Conflict(_localizer["ActiveTripArrivalMismatch"]);
+                            return;
+                        }
+
+                        var completed = await _tripRepository.TryCompleteStartedTripAsync(
+                            activeTrip.Id,
+                            payload.DriverId,
+                            now,
+                            TripCompletionReasons.Arrival,
+                            payload.MicrobusId);
+
+                        if (completed)
+                        {
+                            endedTrip = activeTrip;
+                        }
+                        else if (await _tripRepository.ExistsStartedForDriverOrMicrobusAsync(payload.DriverId, payload.MicrobusId))
+                        {
+                            failureResponse = ApiResponseFactory.Conflict(_localizer["ActiveTripArrivalMismatch"]);
+                            return;
+                        }
                     }
 
                     var activeCount = await _queueItemRepository.CountActiveAsync(queue.Id);
@@ -179,24 +217,34 @@ namespace SmartMicrobus.Core.Services.Staff
             if (failureResponse != null)
                 return failureResponse;
 
-            if (endedTripRouteId.HasValue)
-            {
-                _routeTrackingNotificationService.RemoveDriverEta(endedTripRouteId.Value, payload.DriverId);
-            }
+            if (endedTrip != null)
+                _routeTrackingNotificationService.RemoveDriverEta(endedTrip.RouteId, payload.DriverId);
 
             await _dashboardRealtimeService.PushDashboard(payload.DriverId);
             await _queueNotificationService.NotifyDriverAdded(committedQueueId, queueResponse!);
-            await _routeTrackingNotificationService.NotifyRouteUpdated(committedRouteId);
+
+            var routesToNotify = new HashSet<Guid> { committedRouteId };
 
             var reverseRoute = await _routeRepository.GetByStationsAsync(committedToStationId, committedFromStationId);
             if (reverseRoute != null)
-                await _routeTrackingNotificationService.NotifyRouteUpdated(reverseRoute.Id);
+                routesToNotify.Add(reverseRoute.Id);
 
-            if (endedTripRouteId.HasValue &&
-                endedTripRouteId.Value != committedRouteId &&
-                endedTripRouteId.Value != reverseRoute?.Id)
+            if (endedTrip != null)
             {
-                await _routeTrackingNotificationService.NotifyRouteUpdated(endedTripRouteId.Value);
+                routesToNotify.Add(endedTrip.RouteId);
+
+                if (endedTrip.RouteId != reverseRoute?.Id)
+                {
+                    var endedTripReverseRoute = await _routeRepository.GetByStationsAsync(
+                        endedTrip.Route.ToStationId, endedTrip.Route.FromStationId);
+                    if (endedTripReverseRoute != null)
+                        routesToNotify.Add(endedTripReverseRoute.Id);
+                }
+            }
+
+            foreach (var routeIdToNotify in routesToNotify)
+            {
+                await _routeTrackingNotificationService.NotifyRouteUpdated(routeIdToNotify);
             }
 
             return ApiResponseFactory.Success(_localizer["Queue_Scan_Success"]);
@@ -210,111 +258,128 @@ namespace SmartMicrobus.Core.Services.Staff
                 return ApiResponseFactory.BadRequest(_localizer["Queue_Invalid_QR"]);
 
             ApiResponse? failureResponse = null;
+            Guid committedTripId = Guid.Empty;
+            DateTimeOffset committedExpectedEndAt = default;
             Guid committedQueueId = Guid.Empty;
             Guid committedRouteId = Guid.Empty;
             Guid committedFromStationId = Guid.Empty;
             Guid committedToStationId = Guid.Empty;
-            double committedDistanceKm = 0;
 
-            await _unitOfWork.ExecuteInTransactionAsync(async () =>
+            try
             {
-                _unitOfWork.ClearTracker();
-
-                var driver = await _unitOfWork.DriverRepository.LockByIdAsync(payload.DriverId);
-                if (driver == null)
+                await _unitOfWork.ExecuteInTransactionAsync(async () =>
                 {
-                    failureResponse = ApiResponseFactory.BadRequest(_localizer["Queue_Driver_Not_In_Queue"]);
-                    return;
-                }
+                    _unitOfWork.ClearTracker();
+                    failureResponse = null;
 
-                var activeRef = await _queueItemRepository.GetActiveReferenceByDriverIdAsync(payload.DriverId);
-                if (activeRef == null)
-                {
-                    failureResponse = ApiResponseFactory.BadRequest(_localizer["Queue_Driver_Not_In_Queue"]);
-                    return;
-                }
+                    var driver = await _unitOfWork.DriverRepository.LockByIdAsync(payload.DriverId);
+                    if (driver == null)
+                    {
+                        failureResponse = ApiResponseFactory.BadRequest(_localizer["Queue_Driver_Not_In_Queue"]);
+                        return;
+                    }
 
-                if (activeRef.Value.MicrobusId != payload.MicrobusId)
-                {
-                    failureResponse = ApiResponseFactory.BadRequest(_localizer["Queue_Invalid_QR"]);
-                    return;
-                }
+                    var activeRef = await _queueItemRepository.GetActiveReferenceByDriverIdAsync(payload.DriverId);
+                    if (activeRef == null)
+                    {
+                        failureResponse = ApiResponseFactory.BadRequest(_localizer["Queue_Driver_Not_In_Queue"]);
+                        return;
+                    }
 
-                var microbus = await _microbusRepository.LockByIdAsync(activeRef.Value.MicrobusId);
-                if (microbus == null)
-                {
-                    failureResponse = ApiResponseFactory.NotFound(_localizer["Queue_Microbus_Not_Found"]);
-                    return;
-                }
+                    if (activeRef.Value.MicrobusId != payload.MicrobusId)
+                    {
+                        failureResponse = ApiResponseFactory.BadRequest(_localizer["Queue_Invalid_QR"]);
+                        return;
+                    }
 
-                var queue = await _queueRepository.LockByIdAsync(activeRef.Value.QueueId);
-                if (queue == null)
-                {
-                    failureResponse = ApiResponseFactory.BadRequest(_localizer["Queue_Not_Found"]);
-                    return;
-                }
+                    var microbus = await _microbusRepository.LockByIdAsync(activeRef.Value.MicrobusId);
+                    if (microbus == null)
+                    {
+                        failureResponse = ApiResponseFactory.NotFound(_localizer["Queue_Microbus_Not_Found"]);
+                        return;
+                    }
 
-                var queueItem = await _queueItemRepository.GetActiveByDriverIdAsync(payload.DriverId);
-                if (queueItem == null || queueItem.QueueId != queue.Id || queueItem.MicrobusId != microbus.Id)
-                {
-                    failureResponse = ApiResponseFactory.BadRequest(_localizer["Queue_Driver_Not_In_Queue"]);
-                    return;
-                }
+                    var queue = await _queueRepository.LockByIdAsync(activeRef.Value.QueueId);
+                    if (queue == null)
+                    {
+                        failureResponse = ApiResponseFactory.BadRequest(_localizer["Queue_Not_Found"]);
+                        return;
+                    }
 
-                var route = await _routeRepository.GetByIdAsync(queue.RouteId, r => r.FromStation, r => r.ToStation);
-                if (route == null)
-                {
-                    failureResponse = ApiResponseFactory.BadRequest(_localizer["RouteNotFound"]);
-                    return;
-                }
+                    var queueItem = await _queueItemRepository.GetActiveByDriverIdAsync(payload.DriverId);
+                    if (queueItem == null || queueItem.QueueId != queue.Id || queueItem.MicrobusId != microbus.Id)
+                    {
+                        failureResponse = ApiResponseFactory.BadRequest(_localizer["Queue_Driver_Not_In_Queue"]);
+                        return;
+                    }
 
-                if (route.FromStation == null || route.ToStation == null)
-                {
-                    failureResponse = ApiResponseFactory.NotFound(_localizer["StationsNotFound"]);
-                    return;
-                }
+                    var route = await _routeRepository.GetByIdAsync(queue.RouteId, r => r.FromStation, r => r.ToStation);
+                    if (route == null)
+                    {
+                        failureResponse = ApiResponseFactory.BadRequest(_localizer["RouteNotFound"]);
+                        return;
+                    }
 
-                var now = DateTimeOffset.UtcNow;
+                    if (route.FromStation == null || route.ToStation == null)
+                    {
+                        failureResponse = ApiResponseFactory.NotFound(_localizer["StationsNotFound"]);
+                        return;
+                    }
 
-                var trip = new Trip
-                {
-                    Id = Guid.NewGuid(),
-                    DriverId = payload.DriverId,
-                    MicrobusId = queueItem.MicrobusId,
-                    RouteId = route.Id,
-                    StationId = route.FromStationId,
-                    StartedAt = now,
-                    Status = TripStatus.Started,
-                    PassengerCount = microbus.PassengerCount,
-                    TotalAmount = microbus.PassengerCount * route.Price,
-                    DistanceKm = route.DistanceKm,
-                    StartLat = route.FromStation.Latitude,
-                    StartLng = route.FromStation.Longitude,
-                    EndLat = route.ToStation.Latitude,
-                    EndLng = route.ToStation.Longitude,
-                };
+                    if (await _tripRepository.ExistsStartedForDriverOrMicrobusAsync(payload.DriverId, microbus.Id))
+                    {
+                        failureResponse = ApiResponseFactory.Conflict(_localizer["ActiveTripAlreadyExists"]);
+                        return;
+                    }
 
-                await _tripRepository.AddAsync(trip);
+                    var now = _timeProvider.GetUtcNow();
+                    if (!TryCalculateExpectedEndAt(route.DistanceKm, now, out var expectedEndAt))
+                    {
+                        failureResponse = ApiResponseFactory.BadRequest(_localizer["InvalidRoute"]);
+                        return;
+                    }
 
-                queueItem.Status = QueueStatus.InTrip;
-                queueItem.LeftAt = now;
+                    var trip = new Trip
+                    {
+                        Id = Guid.NewGuid(),
+                        DriverId = payload.DriverId,
+                        MicrobusId = queueItem.MicrobusId,
+                        RouteId = route.Id,
+                        StationId = route.FromStationId,
+                        StartedAt = now,
+                        ExpectedEndAt = expectedEndAt,
+                        Status = TripStatus.Started,
+                        PassengerCount = microbus.PassengerCount,
+                        TotalAmount = microbus.PassengerCount * route.Price,
+                        DistanceKm = route.DistanceKm,
+                        StartLat = route.FromStation.Latitude,
+                        StartLng = route.FromStation.Longitude,
+                        EndLat = route.ToStation.Latitude,
+                        EndLng = route.ToStation.Longitude,
+                    };
 
-                committedQueueId = queue.Id;
-                committedRouteId = route.Id;
-                committedFromStationId = route.FromStationId;
-                committedToStationId = route.ToStationId;
-                committedDistanceKm = route.DistanceKm;
-            });
+                    await _tripRepository.AddAsync(trip);
+
+                    queueItem.Status = QueueStatus.InTrip;
+                    queueItem.LeftAt = now;
+
+                    committedTripId = trip.Id;
+                    committedExpectedEndAt = expectedEndAt;
+                    committedQueueId = queue.Id;
+                    committedRouteId = route.Id;
+                    committedFromStationId = route.FromStationId;
+                    committedToStationId = route.ToStationId;
+                });
+            }
+            catch (Exception ex) when (_unitOfWork.IsUniqueConstraintViolation(ex))
+            {
+                return ApiResponseFactory.Conflict(_localizer["ActiveTripAlreadyExists"]);
+            }
 
             if (failureResponse != null)
                 return failureResponse;
 
-            const double MinBusSpeedKmPerHour = 30;
-            var estimatedDuration = TimeSpan.FromHours(committedDistanceKm / MinBusSpeedKmPerHour);
-
-            _backgroundJobClient.Schedule<ITripService>(
-                x => x.EndTripAsync(payload.DriverId),
-                estimatedDuration);
+            await _tripService.ScheduleOverdueCheckAsync(committedTripId, committedExpectedEndAt);
 
             await _dashboardRealtimeService.PushDashboard(payload.DriverId);
             await _queueNotificationService.NotifyDriverRemoved(committedQueueId, payload.DriverId);
@@ -325,6 +390,27 @@ namespace SmartMicrobus.Core.Services.Staff
                 await _routeTrackingNotificationService.NotifyRouteUpdated(reverseRoute.Id);
 
             return ApiResponseFactory.Success(_localizer["Queue_Scan_Success"]);
+        }
+
+        private static bool TryCalculateExpectedEndAt(
+            double distanceKm,
+            DateTimeOffset startedAt,
+            out DateTimeOffset expectedEndAt)
+        {
+            expectedEndAt = default;
+            if (!double.IsFinite(distanceKm) || distanceKm < 0)
+                return false;
+
+            var estimatedHours = distanceKm / MinBusSpeedKmPerHour;
+            if (estimatedHours >= (DateTimeOffset.MaxValue - startedAt).TotalHours)
+                return false;
+
+            var duration = TimeSpan.FromHours(estimatedHours);
+            if (duration < TimeSpan.Zero || duration > DateTimeOffset.MaxValue - startedAt)
+                return false;
+
+            expectedEndAt = startedAt.Add(duration);
+            return true;
         }
     }
 }

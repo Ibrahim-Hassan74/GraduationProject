@@ -189,6 +189,8 @@ try {
             Assert-Check ($login.success -and $login.token) 'admin login'
             Assert-Check ((Invoke-Sql "SELECT COUNT(*) FROM HangFire.[Set] WHERE [Key]='recurring-jobs' AND Value='ResetDailyQueueAsync'") -eq '1') 'one daily queue reset'
             Assert-Check ((Invoke-Sql "SELECT Value FROM HangFire.[Hash] WHERE [Key]='recurring-job:ResetDailyQueueAsync' AND Field='TimeZoneId'") -eq 'Africa/Cairo') 'Cairo timezone'
+            Assert-Check ((Invoke-Sql "SELECT COUNT(*) FROM HangFire.[Set] WHERE [Key]='recurring-jobs' AND Value='ReconcileTripSchedulesAsync'") -eq '1') 'one trip reconciliation job'
+            Assert-Check ((Invoke-Sql "SELECT Value FROM HangFire.[Hash] WHERE [Key]='recurring-job:ReconcileTripSchedulesAsync' AND Field='Cron'") -eq '*/5 * * * *') 'reconciliation every five minutes'
         } finally {
             if (!$run.Process.HasExited) { $run.Process.Kill($true); $run.Process.WaitForExit() }
             $run.Process.Dispose()

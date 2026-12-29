@@ -147,4 +147,10 @@
 	<data name="StationsNotFound" xml:space="preserve">
 		<value>تعذر العثور على محطة البداية أو محطة الوصول المحددة.</value>
 </data>
+	<data name="ActiveTripAlreadyExists" xml:space="preserve">
+		<value>يوجد بالفعل رحلة نشطة لهذا السائق أو الميكروباص.</value>
+	</data>
+	<data name="ActiveTripArrivalMismatch" xml:space="preserve">
+		<value>الرحلة النشطة لا تطابق هذا السائق أو الميكروباص أو محطة الوصول.</value>
+	</data>
 </root>

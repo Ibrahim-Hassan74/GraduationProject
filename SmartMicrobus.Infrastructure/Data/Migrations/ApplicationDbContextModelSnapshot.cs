@@ -541,6 +541,10 @@ namespace SmartMicrobus.Infrastructure.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<string>("CompletionReason")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
                     b.Property<double>("DistanceKm")
                         .HasColumnType("float");
 
@@ -556,14 +560,24 @@ namespace SmartMicrobus.Infrastructure.Data.Migrations
                     b.Property<DateTimeOffset?>("EndedAt")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<DateTimeOffset?>("ExpectedEndAt")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<Guid>("MicrobusId")
                         .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset?>("OverdueAt")
+                        .HasColumnType("datetimeoffset");
 
                     b.Property<int>("PassengerCount")
                         .HasColumnType("int");
 
                     b.Property<Guid>("RouteId")
                         .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("ScheduledJobId")
+                        .HasMaxLength(128)
+                        .HasColumnType("nvarchar(128)");
 
                     b.Property<double?>("StartLat")
                         .HasColumnType("float");
@@ -593,6 +607,14 @@ namespace SmartMicrobus.Infrastructure.Data.Migrations
                     b.HasIndex("RouteId");
 
                     b.HasIndex("StationId");
+
+                    b.HasIndex(new[] { "DriverId" }, "IX_Trips_Started_DriverId")
+                        .IsUnique()
+                        .HasFilter("[Status] = 1");
+
+                    b.HasIndex(new[] { "MicrobusId" }, "IX_Trips_Started_MicrobusId")
+                        .IsUnique()
+                        .HasFilter("[Status] = 1");
 
                     b.ToTable("Trips");
                 });
