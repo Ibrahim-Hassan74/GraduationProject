@@ -7,23 +7,24 @@ namespace SmartMicrobus.Core.RepositoryContracts
     {
         Task<QueueItem?> GetActiveByDriverIdAsync(Guid driverId);
 
+        Task<(Guid QueueId, Guid MicrobusId)?> GetActiveReferenceByDriverIdAsync(Guid driverId);
+
         Task<bool> ExistsActiveByDriverIdAsync(Guid driverId);
 
-        Task<int> GetLastPositionAsync(Guid queueId);
+        Task<bool> ExistsActiveByMicrobusIdAsync(Guid microbusId);
 
-        Task<int> CountDriversBeforeAsync(Guid queueId, int position);
+        Task<bool> HasActiveItemsAsync(Guid queueId);
+
+        Task<bool> ExistsAnyByRouteIdAsync(Guid routeId);
+
+        Task<int> CountDriversBeforeAsync(Guid queueId, long sequence);
 
         Task<int> CountActiveAsync(Guid queueId);
 
-        Task<QueueItem?> GetFirstInQueueAsync(Guid queueId);
-
         Task<List<QueueItem>> GetActiveQueueItemsAsync(Guid queueId);
-        Task<List<QueueItem>> GetItemsBeforeAsync(Guid queueId, int currentPosition);
-        Task<List<QueueItem>> GetAllActiveBeforeDateAsync(DateTimeOffset date);
 
         Task<List<QueueItem>> GetMicrobusesAtStationAsync(Guid routeId);
         Task<int> GetMicrobusesAtStationCountAsync(Guid routeId);
-        Task<int> GetNextPositionAsync(Guid queueId);
 
     }
 }

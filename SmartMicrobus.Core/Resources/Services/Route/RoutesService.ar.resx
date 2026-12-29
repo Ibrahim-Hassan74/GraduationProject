@@ -141,4 +141,16 @@
   <data name="RouteSummaryRetrieved" xml:space="preserve">
     <value>تم استرجاع ملخص المسار بنجاح.</value>
   </data>
+  <data name="EndpointsRequired" xml:space="preserve">
+    <value>يجب تحديد محطتي الانطلاق والوصول.</value>
+  </data>
+  <data name="SameEndpoint" xml:space="preserve">
+    <value>يجب أن تختلف محطة الانطلاق عن محطة الوصول.</value>
+  </data>
+  <data name="RouteAlreadyExists" xml:space="preserve">
+    <value>هذا المسار موجود بالفعل.</value>
+  </data>
+  <data name="RouteInUse" xml:space="preserve">
+    <value>لا يمكن حذف المسار لوجود سجلات مرتبطة به.</value>
+  </data>
 </root>

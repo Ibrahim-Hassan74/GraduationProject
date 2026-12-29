@@ -159,4 +159,7 @@
   <data name="Driver_Fetch_Success" xml:space="preserve">
     <value>تم استرجاع بيانات السائق بنجاح.</value>
   </data>
+  <data name="QueueSkipped" xml:space="preserve">
+    <value>تم إخراج السائق من قائمة الانتظار.</value>
+  </data>
 </root>

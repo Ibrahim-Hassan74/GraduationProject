@@ -13,6 +13,42 @@ namespace SmartMicrobus.Infrastructure.Repository
         {
             _context = context;
         }
+
+        public async Task<Queue?> LockByIdAsync(Guid queueId)
+        {
+            return await _context.Queues
+                .FromSqlInterpolated($"SELECT * FROM [Queues] WITH (UPDLOCK, HOLDLOCK) WHERE [Id] = {queueId}")
+                .FirstOrDefaultAsync();
+        }
+
+        public async Task<Queue?> LockByStationAndRouteAsync(Guid stationId, Guid routeId)
+        {
+            return await _context.Queues
+                .FromSqlInterpolated($"SELECT * FROM [Queues] WITH (UPDLOCK, HOLDLOCK) WHERE [StationId] = {stationId} AND [RouteId] = {routeId}")
+                .FirstOrDefaultAsync();
+        }
+
+        public async Task<List<Queue>> LockByRouteIdAsync(Guid routeId)
+        {
+            return await _context.Queues
+                .FromSqlInterpolated($"SELECT * FROM [Queues] WITH (UPDLOCK, HOLDLOCK) WHERE [RouteId] = {routeId}")
+                .OrderBy(q => q.Id)
+                .ToListAsync();
+        }
+
+        public async Task<List<Guid>> GetAllIdsAsync()
+        {
+            return await _context.Queues
+                .AsNoTracking()
+                .OrderBy(q => q.Id)
+                .Select(q => q.Id)
+                .ToListAsync();
+        }
+
+        public void RemoveRange(IEnumerable<Queue> queues)
+        {
+            _context.Queues.RemoveRange(queues);
+        }
         public async Task<Queue?> GetByStationAndRouteAsync(Guid stationId, Guid routeId)
         {
             return await _context.Queues

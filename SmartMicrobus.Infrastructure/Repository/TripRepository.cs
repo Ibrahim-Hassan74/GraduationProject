@@ -15,6 +15,11 @@ namespace SmartMicrobus.Infrastructure.Repository
         {
             _context = context;
         }
+
+        public async Task<bool> ExistsByRouteIdAsync(Guid routeId)
+        {
+            return await _context.Trips.AnyAsync(t => t.RouteId == routeId);
+        }
         public async Task<Trip?> GetActiveTripAsync(Guid driverId)
         {
             return await _context.Trips

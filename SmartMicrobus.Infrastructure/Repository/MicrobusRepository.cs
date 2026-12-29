@@ -17,6 +17,18 @@ namespace SmartMicrobus.Infrastructure.Repository
             _context = context;
         }
 
+        public async Task<Microbus?> LockByIdAsync(Guid microbusId)
+        {
+            return await _context.Microbuses
+                .FromSqlInterpolated($"SELECT * FROM [Microbuses] WITH (UPDLOCK, HOLDLOCK) WHERE [Id] = {microbusId}")
+                .FirstOrDefaultAsync();
+        }
+
+        public async Task<bool> ExistsByRouteIdAsync(Guid routeId)
+        {
+            return await _context.Microbuses.AnyAsync(m => m.RouteId == routeId);
+        }
+
         public Task<List<Microbus>> GetActiveMicrobusesByStationAsync(Guid stationId)
         {
             return _context.Microbuses

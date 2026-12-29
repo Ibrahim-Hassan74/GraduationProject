@@ -17,6 +17,18 @@ namespace SmartMicrobus.Infrastructure.Repository
             _context = context;
         }
 
+        public async Task<Route?> LockByIdAsync(Guid routeId)
+        {
+            return await _context.Routes
+                .FromSqlInterpolated($"SELECT * FROM [Routes] WITH (UPDLOCK, HOLDLOCK) WHERE [Id] = {routeId}")
+                .FirstOrDefaultAsync();
+        }
+
+        public void Remove(Route route)
+        {
+            _context.Routes.Remove(route);
+        }
+
         //public async Task<List<Route>> GetRoutesByFromAsync(string from)
         //{
         //    return await _context.Routes

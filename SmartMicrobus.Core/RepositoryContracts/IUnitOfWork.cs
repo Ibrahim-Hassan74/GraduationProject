@@ -25,5 +25,11 @@
         /// Use this to avoid directly depending on EF Core in the Core project.
         /// </summary>
         Task ExecuteInTransactionAsync(Func<Task> action);
+
+        void ClearTracker();
+
+        bool IsUniqueConstraintViolation(Exception exception);
+
+        bool IsForeignKeyViolation(Exception exception);
     }
 }

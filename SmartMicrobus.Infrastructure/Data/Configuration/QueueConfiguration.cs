@@ -9,6 +9,11 @@ namespace SmartMicrobus.Infrastructure.Data.Configuration
         {
             builder.HasKey(q => q.Id);
 
+            builder.Property(q => q.NextSequence)
+                .IsRequired()
+                .HasDefaultValue(1L)
+                .HasSentinel(0L);
+
             builder.HasOne(q => q.Station)
                 .WithMany(r => r.Queues)
                 .HasForeignKey(q => q.StationId)

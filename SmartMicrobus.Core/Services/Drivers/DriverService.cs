@@ -13,6 +13,7 @@ using SmartMicrobus.Core.RepositoryContracts;
 using SmartMicrobus.Core.Resources;
 using SmartMicrobus.Core.Resources.Services.Drivers;
 using SmartMicrobus.Core.ServiceContracts.Drivers;
+using SmartMicrobus.Core.ServiceContracts.Notification;
 using SmartMicrobus.Core.ServiceContracts.Route;
 
 namespace SmartMicrobus.Core.Services.Drivers
@@ -26,11 +27,15 @@ namespace SmartMicrobus.Core.Services.Drivers
         private readonly IStringLocalizer<DriverService> _localizer;
         private readonly IDriverRepository _driverRepository;
         private readonly IRouteTrackingNotificationService _routeTrackingNotificationService;
+        private readonly IQueueNotificationService _queueNotificationService;
+        private readonly IDashboardNotificationService _dashboardNotificationService;
         public DriverService(
             IUnitOfWork unitOfWork,
             IMapper mapper,
             IStringLocalizer<DriverService> localizer,
-            IRouteTrackingNotificationService routeTrackingNotificationService)
+            IRouteTrackingNotificationService routeTrackingNotificationService,
+            IQueueNotificationService queueNotificationService,
+            IDashboardNotificationService dashboardNotificationService)
         {
             _queueItemRepository = unitOfWork.QueueItemRepository;
             _tripRepository = unitOfWork.TripRepository;
@@ -39,6 +44,8 @@ namespace SmartMicrobus.Core.Services.Drivers
             _localizer = localizer;
             _driverRepository = unitOfWork.DriverRepository;
             _routeTrackingNotificationService = routeTrackingNotificationService;
+            _queueNotificationService = queueNotificationService;
+            _dashboardNotificationService = dashboardNotificationService;
         }
 
 
@@ -72,13 +79,16 @@ namespace SmartMicrobus.Core.Services.Drivers
                     });
             }
 
-            var queueDto = _mapper.Map<QueueDashboardDTO>(queueItem);
+            var driversBefore =
+                await _queueItemRepository.CountDriversBeforeAsync(queueItem.QueueId, queueItem.Sequence);
 
-            queueDto.DriversBefore =
-                await _queueItemRepository.CountDriversBeforeAsync(queueItem.QueueId, queueItem.Position);
-
-            queueDto.TotalDrivers =
+            var totalDrivers =
                 await _queueItemRepository.CountActiveAsync(queueItem.QueueId);
+
+            var queueDto = _mapper.Map<QueueDashboardDTO>(queueItem);
+            queueDto.DriversBefore = driversBefore;
+            queueDto.Position = driversBefore + 1;
+            queueDto.TotalDrivers = totalDrivers;
 
             var dashboardResult = new DriverDashboardDTO
             {
@@ -99,7 +109,7 @@ namespace SmartMicrobus.Core.Services.Drivers
                 return ApiResponseFactory.NotFound<int>(_localizer["DriverNotInQueue"]);
 
             var count = await _queueItemRepository
-                .CountDriversBeforeAsync(queueItem.QueueId, queueItem.Position);
+                .CountDriversBeforeAsync(queueItem.QueueId, queueItem.Sequence);
 
             return ApiResponseFactory.Success(_localizer["DriversCountRetrieved"], count);
         }
@@ -113,45 +123,101 @@ namespace SmartMicrobus.Core.Services.Drivers
             var items = await _queueItemRepository.GetActiveQueueItemsAsync(queueItem.QueueId);
 
             var result = _mapper.Map<List<QueueItemResponse>>(items);
+            for (int i = 0; i < result.Count; i++)
+            {
+                result[i].Position = i + 1;
+            }
 
             return ApiResponseFactory.Success<IEnumerable<QueueItemResponse>>(_localizer["QueueRetrievedSuccessfully"], result);
         }
 
-        public async Task ResetDailyQueueAsync(PerformContext? context = null)
+        public async Task<ApiResponse> SkipAsync(Guid driverId)
         {
+            if (driverId == Guid.Empty)
+                return ApiResponseFactory.NotFound(_localizer["DriverNotInQueue"]);
+
+            ApiResponse? failureResponse = null;
+            Guid committedQueueId = Guid.Empty;
+            Guid committedRouteId = Guid.Empty;
+
             await _unitOfWork.ExecuteInTransactionAsync(async () =>
             {
-                var now = DateTimeOffset.UtcNow;
+                _unitOfWork.ClearTracker();
 
-                var pendingItems = await _queueItemRepository
-                    .GetAllActiveBeforeDateAsync(now);
-                    
-                context?.WriteLine($"Found {pendingItems.Count} items to reset.");
-
-                if (!pendingItems.Any())
-                    return;
-
-                var groupedByQueue = pendingItems.GroupBy(x => x.QueueId);
-                
-                context?.WriteLine($"Resetting items across {groupedByQueue.Count()} queues...");
-
-                foreach (var group in groupedByQueue)
+                var driver = await _driverRepository.LockByIdAsync(driverId);
+                if (driver == null)
                 {
-                    int newPosition = 1;
-
-                    foreach (var item in group.OrderBy(x => x.Position))
-                    {
-                        item.Position = newPosition;
-                        item.JoinedAt = now;
-                        item.Status = QueueStatus.Waiting;
-                        newPosition++;
-                    }
+                    failureResponse = ApiResponseFactory.NotFound(_localizer["DriverNotInQueue"]);
+                    return;
                 }
 
-                await _unitOfWork.CompleteAsync();
-                
-                context?.WriteLine("Queue reset transaction committed successfully.");
+                var activeRef = await _queueItemRepository.GetActiveReferenceByDriverIdAsync(driverId);
+                if (activeRef == null)
+                {
+                    failureResponse = ApiResponseFactory.NotFound(_localizer["DriverNotInQueue"]);
+                    return;
+                }
+
+                await _unitOfWork.MicrobusRepository.LockByIdAsync(activeRef.Value.MicrobusId);
+
+                var queue = await _unitOfWork.QueueRepository.LockByIdAsync(activeRef.Value.QueueId);
+                if (queue == null)
+                {
+                    failureResponse = ApiResponseFactory.NotFound(_localizer["DriverNotInQueue"]);
+                    return;
+                }
+
+                var queueItem = await _queueItemRepository.GetActiveByDriverIdAsync(driverId);
+                if (queueItem == null || queueItem.QueueId != queue.Id)
+                {
+                    failureResponse = ApiResponseFactory.NotFound(_localizer["DriverNotInQueue"]);
+                    return;
+                }
+
+                queueItem.Status = QueueStatus.Skipped;
+                queueItem.LeftAt = DateTimeOffset.UtcNow;
+
+                committedQueueId = queue.Id;
+                committedRouteId = queue.RouteId;
             });
+
+            if (failureResponse != null)
+                return failureResponse;
+
+            await _queueNotificationService.NotifyDriverRemoved(committedQueueId, driverId);
+            var dashboard = await GetDashboardAsync(driverId);
+            if (dashboard.Data != null)
+                await _dashboardNotificationService.SendDashboard(driverId, dashboard.Data);
+
+            await _routeTrackingNotificationService.NotifyRouteUpdated(committedRouteId);
+
+            return ApiResponseFactory.Success(_localizer["QueueSkipped"]);
+        }
+
+        public async Task ResetDailyQueueAsync(PerformContext? context = null)
+        {
+            var queueIds = await _unitOfWork.QueueRepository.GetAllIdsAsync();
+            var resetCount = 0;
+
+            foreach (var queueId in queueIds)
+            {
+                await _unitOfWork.ExecuteInTransactionAsync(async () =>
+                {
+                    _unitOfWork.ClearTracker();
+
+                    var queue = await _unitOfWork.QueueRepository.LockByIdAsync(queueId);
+                    if (queue == null)
+                        return;
+
+                    if (!await _queueItemRepository.HasActiveItemsAsync(queue.Id) && queue.NextSequence != 1)
+                    {
+                        queue.NextSequence = 1;
+                        resetCount++;
+                    }
+                });
+            }
+
+            context?.WriteLine($"Reset sequence counters for {resetCount} empty queues.");
         }
 
         

@@ -17,7 +17,6 @@ namespace SmartMicrobus.Core.Services.Drivers
     {
         private readonly IUnitOfWork _unitOfWork;
         private readonly IMapper _mapper;
-        private readonly IQueueItemRepository _queueItemRepository;
         private readonly ITripRepository _tripRepository;
         private readonly IStringLocalizer<TripService> _localizer;
         private readonly DriverDashboardRealtimeService _driverDashboardRealtime;
@@ -32,43 +31,10 @@ namespace SmartMicrobus.Core.Services.Drivers
         {
             _unitOfWork = unitOfWork;
             _mapper = mapper;
-            _queueItemRepository = _unitOfWork.QueueItemRepository;
             _tripRepository = _unitOfWork.TripRepository;
             _localizer = localizer;
             _driverDashboardRealtime = driverDashboardRealtime;
             _routeTrackingNotificationService = routeTrackingNotificationService;
-        }
-        public async Task<ApiResponse> StartTripAsync(Guid driverId)
-        {
-            var queueItem = await _queueItemRepository.GetActiveByDriverIdAsync(driverId);
-
-            if (queueItem == null)
-                return ApiResponseFactory.NotFound(_localizer["DriverNotInQueue"]);
-
-            var first = await _queueItemRepository
-                .GetFirstInQueueAsync(queueItem.QueueId);
-
-            if (first?.Id != queueItem.Id)
-                return ApiResponseFactory.Conflict(_localizer["NotYourTurn"]);
-
-            var trip = new Trip
-            {
-                DriverId = driverId,
-                MicrobusId = queueItem.MicrobusId,
-                RouteId = queueItem.Queue.RouteId,
-                StartedAt = DateTimeOffset.UtcNow,
-                Status = TripStatus.Started
-            };
-
-            await _tripRepository.AddAsync(trip);
-
-            queueItem.Status = QueueStatus.InTrip;
-            queueItem.LeftAt = DateTimeOffset.UtcNow;
-
-            await _queueItemRepository.UpdateAsync(queueItem);
-            await _unitOfWork.CompleteAsync();
-
-            return ApiResponseFactory.Success(_localizer["TripStartedSuccessfully"]);
         }
 
         public async Task<ApiResponse> EndTripAsync(Guid driverId)
