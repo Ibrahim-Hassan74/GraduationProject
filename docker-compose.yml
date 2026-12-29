@@ -29,6 +29,23 @@ services:
         condition: service_healthy
     restart: "no"
 
+  migrate:
+    build: .
+    command: ["--migrate-and-seed"]
+    environment:
+      WASLA_DB_SERVER: sqlserver
+      WASLA_MIGRATOR_PASSWORD: "${WASLA_MIGRATOR_PASSWORD:?WASLA_MIGRATOR_PASSWORD is required}"
+      WASLA_BOOTSTRAP_PHONE: "${WASLA_BOOTSTRAP_PHONE:-}"
+      WASLA_BOOTSTRAP_NAME: "${WASLA_BOOTSTRAP_NAME:-}"
+      WASLA_BOOTSTRAP_PASSWORD: "${WASLA_BOOTSTRAP_PASSWORD:-}"
+      WASLA_REPORT_REASONS_JSON: "${WASLA_REPORT_REASONS_JSON:?WASLA_REPORT_REASONS_JSON is required}"
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+      provision:
+        condition: service_completed_successfully
+    restart: "no"
+
   api:
     build: .
     ports:
@@ -60,6 +77,8 @@ services:
       sqlserver:
         condition: service_healthy
       provision:
+        condition: service_completed_successfully
+      migrate:
         condition: service_completed_successfully
     restart: unless-stopped
 

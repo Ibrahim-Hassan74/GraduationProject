@@ -10,7 +10,7 @@ namespace SmartMicrobus.API.StartupExtensions;
 internal static class DatabaseProvisioner
 {
     private const string ProvisionFlag = "--provision-database";
-    private const int MaxSqlPasswordLength = 128;
+    internal const int MaxSqlPasswordLength = 128;
 
     internal const string DefaultServer = "sqlserver";
     internal const string DatabaseName = "SmartMicrobusDb";
@@ -24,7 +24,7 @@ internal static class DatabaseProvisioner
 
     private const string SaPasswordEnvVar = "MSSQL_SA_PASSWORD";
     internal const string AppPasswordEnvVar = "WASLA_APP_PASSWORD";
-    private const string MigratorPasswordEnvVar = "WASLA_MIGRATOR_PASSWORD";
+    internal const string MigratorPasswordEnvVar = "WASLA_MIGRATOR_PASSWORD";
 
     public static bool HasProvisionFlag(string[] args) =>
         args.Any(arg => arg.Equals(ProvisionFlag, StringComparison.OrdinalIgnoreCase));
@@ -172,7 +172,12 @@ internal static class DatabaseProvisioner
         }
     }
 
-    private static string BuildConnectionString(string server, string database, string userId, string password)
+    internal static string BuildConnectionString(
+        string server,
+        string database,
+        string userId,
+        string password,
+        bool trustServerCertificate = true)
     {
         return new SqlConnectionStringBuilder
         {
@@ -181,7 +186,7 @@ internal static class DatabaseProvisioner
             UserID = userId,
             Password = password,
             Encrypt = true,
-            TrustServerCertificate = true,
+            TrustServerCertificate = trustServerCertificate,
             Pooling = false,
             ConnectTimeout = 15
         }.ConnectionString;
@@ -268,7 +273,7 @@ internal static class DatabaseProvisioner
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private static async Task<bool> HangfireSchemaExistsAsync(SqlConnection connection, CancellationToken cancellationToken)
+    internal static async Task<bool> HangfireSchemaExistsAsync(SqlConnection connection, CancellationToken cancellationToken)
     {
         const string sql = """
             SELECT CASE

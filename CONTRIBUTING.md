@@ -30,18 +30,11 @@ We welcome contributions of all kinds from anyone. You don't have to be a senior
 
 ### Setup Instructions
 
-1. Copy `.env.example` to `.env` and fill in the required secret values (`MSSQL_SA_PASSWORD`, `WASLA_APP_PASSWORD`, `WASLA_MIGRATOR_PASSWORD`, `JWT_KEY`, `QR_TOKEN_AES_KEY`, and `CUSTOM_WHATSAPP_TOKEN`). If reusing an existing `sqlserver-data` volume, supply the original `MSSQL_SA_PASSWORD` and login passwords because `provision` never resets passwords or drops data.
-2. Build and start the Docker Compose stack (SQL Server is internal-only with no host port published):
-   ```bash
-   docker compose up -d --build
-   ```
-   Or run the one-shot database provisioner explicitly first:
-   ```bash
-   docker compose run --rm provision
-   docker compose up -d api
-   ```
-3. Future EF Core migrations targeting the Compose database should run inside the Compose network using `wasla_migrator` (see the `README.md` Docker deployment section). For standalone local runs outside Compose, configure `ConnectionStrings__DefaultConnection` directly via environment variables, User Secrets, or local `appsettings*.json`.
-4. Access the Swagger UI at `http://127.0.0.1:5000/swagger` (or your configured `API_PORT`).
+1. Copy `.env.example` to `.env` and follow the [first setup instructions](README.md#1-clone--configure-env). Reuse the original SQL passwords when reusing a volume.
+2. Run `docker compose up -d --build`. Compose waits for SQL health, then completes `provision` and `migrate` before starting the API.
+3. After successful setup, clear the three `WASLA_BOOTSTRAP_*` values. Keep the approved report catalog. Inspect failures with `docker compose logs migrate` and retry after correcting the cause.
+4. For standalone runs, follow the [database setup and recovery instructions](README.md#3-database-setup-and-recovery).
+5. Access the Swagger UI at `http://127.0.0.1:5000/swagger` (or your configured `API_PORT`).
 
 ### Local verification
 
@@ -53,6 +46,8 @@ dotnet test Wasla.sln -c Release --no-build
 pwsh -File tests/StartupConfiguration.Tests.ps1
 dotnet package list --project Wasla.sln --vulnerable --include-transitive
 ```
+
+For the database suite, run `pwsh -File tests/DatabaseSetup.Tests.ps1 -EfTool dotnet-ef` after the Release build with Docker running. It starts a disposable SQL Server 2022 on a random loopback port with synthetic credentials. Omitting `-EfTool` skips the two historical database fixtures.
 
 ## Branch Naming Convention
 

@@ -56,10 +56,7 @@ namespace SmartMicrobus.API.StartupExtensions
                 //});
             });
 
-            services.AddDbContext<ApplicationDbContext>(options =>
-            {
-                options.UseSqlServer(configuration.GetConnectionString("DefaultConnection"), x => x.UseNetTopologySuite());
-            });
+            services.AddApplicationDatabase(configuration.GetConnectionString("DefaultConnection"));
 
             services.AddRateLimiter(options =>
             {
@@ -88,41 +85,10 @@ namespace SmartMicrobus.API.StartupExtensions
                 };
             });
 
-            services.AddLocalization(options => options.ResourcesPath = "Resources");
+            services.AddApplicationLocalization();
 
-            var supportedCultures = new[]
-            {
-                new CultureInfo("ar"),
-                new CultureInfo("en")
-            };
-
-            services.Configure<RequestLocalizationOptions>(options =>
-            {
-                options.DefaultRequestCulture = new RequestCulture("ar");
-
-                options.SupportedCultures = supportedCultures;
-                options.SupportedUICultures = supportedCultures;
-
-                options.RequestCultureProviders = new List<IRequestCultureProvider>
-                {
-                    new AcceptLanguageHeaderRequestCultureProvider(),
-                    new QueryStringRequestCultureProvider()
-                };
-            });
-
-            services.AddIdentity<ApplicationUser, ApplicationRole>(options =>
-            {
-                options.Password.RequiredLength = 8;
-                options.Password.RequireNonAlphanumeric = false;
-                options.Password.RequireUppercase = true;
-                options.Password.RequireLowercase = true;
-                options.Password.RequireDigit = true;
-            })
-                .AddErrorDescriber<CustomIdentityErrorDescriber>()
-                .AddEntityFrameworkStores<ApplicationDbContext>()
-                .AddDefaultTokenProviders()
-                .AddUserStore<UserStore<ApplicationUser, ApplicationRole, ApplicationDbContext, Guid>>()
-                .AddRoleStore<RoleStore<ApplicationRole, ApplicationDbContext, Guid>>();
+            services.AddIdentity<ApplicationUser, ApplicationRole>(ConfigureIdentityOptions)
+                .ConfigureIdentityStores();
 
             services.Configure<ApiBehaviorOptions>(options =>
             {
@@ -249,6 +215,64 @@ namespace SmartMicrobus.API.StartupExtensions
             services.AddHangfireServer();
 
             return services;
+        }
+
+        internal static IServiceCollection AddApplicationDatabase(
+            this IServiceCollection services,
+            string? connectionString)
+        {
+            services.AddDbContext<ApplicationDbContext>(options =>
+            {
+                options.UseSqlServer(connectionString, x => x.UseNetTopologySuite());
+            });
+
+            return services;
+        }
+
+        internal static IServiceCollection AddApplicationLocalization(this IServiceCollection services)
+        {
+            services.AddLocalization(options => options.ResourcesPath = "Resources");
+
+            var supportedCultures = new[]
+            {
+                new CultureInfo("ar"),
+                new CultureInfo("en")
+            };
+
+            services.Configure<RequestLocalizationOptions>(options =>
+            {
+                options.DefaultRequestCulture = new RequestCulture("ar");
+
+                options.SupportedCultures = supportedCultures;
+                options.SupportedUICultures = supportedCultures;
+
+                options.RequestCultureProviders = new List<IRequestCultureProvider>
+                {
+                    new AcceptLanguageHeaderRequestCultureProvider(),
+                    new QueryStringRequestCultureProvider()
+                };
+            });
+
+            return services;
+        }
+
+        internal static void ConfigureIdentityOptions(IdentityOptions options)
+        {
+            options.Password.RequiredLength = 8;
+            options.Password.RequireNonAlphanumeric = false;
+            options.Password.RequireUppercase = true;
+            options.Password.RequireLowercase = true;
+            options.Password.RequireDigit = true;
+        }
+
+        internal static IdentityBuilder ConfigureIdentityStores(this IdentityBuilder builder)
+        {
+            return builder
+                .AddErrorDescriber<CustomIdentityErrorDescriber>()
+                .AddEntityFrameworkStores<ApplicationDbContext>()
+                .AddDefaultTokenProviders()
+                .AddUserStore<UserStore<ApplicationUser, ApplicationRole, ApplicationDbContext, Guid>>()
+                .AddRoleStore<RoleStore<ApplicationRole, ApplicationDbContext, Guid>>();
         }
     }
 }
