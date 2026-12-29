@@ -52,6 +52,7 @@ services:
       Osrm__BaseUrl: "${OSRM_BASE_URL:-https://router.project-osrm.org/route/v1/}"
       CustomWhatsApp__ApiUrl: "${CUSTOM_WHATSAPP_API_URL:-https://whatsapp.wasla.example.com/api/whatsapp/send}"
       CustomWhatsApp__Token: "${CUSTOM_WHATSAPP_TOKEN:?CUSTOM_WHATSAPP_TOKEN is required}"
+      AutoMapper__LicenseKey: "${AUTOMAPPER_LICENSE_KEY:-}"
     volumes:
       - api-images:/app/wwwroot/Images
       - api-dataprotection-keys:/home/app/.aspnet/DataProtection-Keys

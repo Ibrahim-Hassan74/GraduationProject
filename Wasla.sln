@@ -8,12 +8,18 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SmartMicrobus.Core", "Smart
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SmartMicrobus.Infrastructure", "SmartMicrobus.Infrastructure\SmartMicrobus.Infrastructure.csproj", "{2F6C8A43-9E17-4B54-A3C9-1D5E8F726B33}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SmartMicrobus.Tests", "tests\SmartMicrobus.Tests\SmartMicrobus.Tests.csproj", "{8A638903-BC41-4210-B076-599AE3ADE678}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
 		Release|Any CPU = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{8A638903-BC41-4210-B076-599AE3ADE678}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{8A638903-BC41-4210-B076-599AE3ADE678}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{8A638903-BC41-4210-B076-599AE3ADE678}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{8A638903-BC41-4210-B076-599AE3ADE678}.Release|Any CPU.Build.0 = Release|Any CPU
 		{D4A9C7E1-5B28-4F63-8A1D-9E3C7B402F11}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{D4A9C7E1-5B28-4F63-8A1D-9E3C7B402F11}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{D4A9C7E1-5B28-4F63-8A1D-9E3C7B402F11}.Release|Any CPU.ActiveCfg = Release|Any CPU

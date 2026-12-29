@@ -30,11 +30,18 @@ namespace SmartMicrobus.Core.Mapping
                 .ForMember(dest => dest.Lng,
                     opt => opt.MapFrom(src => src.Location.X));
 
-            CreateMap<StationAddRequest, Station>()
-                .ForMember(dest => dest.Location, opt => opt.Ignore());
-
-            CreateMap<StationUpdateRequest, Station>()
-                .ForMember(dest => dest.Location, opt => opt.Ignore());
+            MapStationRequest<StationAddRequest>();
+            MapStationRequest<StationUpdateRequest>();
         }
+
+        private void MapStationRequest<TRequest>() =>
+            CreateMap<TRequest, Station>()
+                .ForMember(dest => dest.Id, opt => opt.Ignore())
+                .ForMember(dest => dest.Location, opt => opt.Ignore())
+                .ForMember(dest => dest.Managers, opt => opt.Ignore())
+                .ForMember(dest => dest.FromRoutes, opt => opt.Ignore())
+                .ForMember(dest => dest.ToRoutes, opt => opt.Ignore())
+                .ForMember(dest => dest.Queues, opt => opt.Ignore())
+                .ForMember(dest => dest.StaffMembers, opt => opt.Ignore());
     }
 }

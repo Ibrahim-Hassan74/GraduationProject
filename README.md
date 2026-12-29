@@ -1,12 +1,12 @@
 # Wasla — Smart Microbus Management Platform
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![.NET 8](https://img.shields.io/badge/.NET-8.0-512BD4?logo=dotnet)](https://dotnet.microsoft.com/)
+[![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?logo=dotnet)](https://dotnet.microsoft.com/)
 [![Docker](https://img.shields.io/badge/Docker-Supported-2496ED?logo=docker)](https://www.docker.com/)
 [![Architecture](https://img.shields.io/badge/Architecture-Clean-brightgreen)]()
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](http://makeapullrequest.com)
 
-> A production-grade, real-time transportation management system built with ASP.NET Core 8 and Clean Architecture.
+> A production-grade, real-time transportation management system built with ASP.NET Core 10 and Clean Architecture.
 
 Wasla digitizes Egypt's informal microbus transit system — replacing paper-based station management with real-time GPS tracking, encrypted QR operations, automated trip lifecycle management, and WhatsApp-powered OTP authentication.
 
@@ -99,7 +99,7 @@ graph TB
         WAC["WhatsApp Client (QR Scanner Dashboard)"]
     end
 
-    subgraph "ASP.NET Core 8 Backend"
+    subgraph "ASP.NET Core 10 Backend"
         API["API Layer (Controllers · Middleware · Hubs · Filters)"]
         CORE["Core Layer (Services · Entities · DTOs · Contracts)"]
         INFRA["Infrastructure Layer (Repositories · DbContext · UoW)"]
@@ -164,8 +164,8 @@ graph LR
 
 | Category             | Technologies                                                         |
 | :------------------- | :------------------------------------------------------------------- |
-| **Runtime**          | ASP.NET Core 8, C# 12, .NET 8                                        |
-| **Database**         | SQL Server 2022, Entity Framework Core 8, NetTopologySuite (Spatial) |
+| **Runtime**          | ASP.NET Core 10, C# 14, .NET 10                                      |
+| **Database**         | SQL Server 2022, Entity Framework Core 10, NetTopologySuite (Spatial) |
 | **Cache**            | IMemoryCache (in-process)                                            |
 | **Real-Time**        | SignalR WebSockets (4 hubs)                                          |
 | **Auth**             | ASP.NET Identity, JWT (HMAC-SHA256), Refresh Token Rotation          |
@@ -175,7 +175,7 @@ graph LR
 | **Containerization** | Docker, Docker Compose, Multi-Stage Builds                           |
 | **API Design**       | RESTful, API Versioning (v1/v2), Swagger/OpenAPI                     |
 | **Reporting**        | ClosedXML (Excel Generation)                                         |
-| **Image Processing** | SixLabors.ImageSharp                                                 |
+| **Image Processing** | SkiaSharp with Linux native assets                                  |
 | **Mapping**          | AutoMapper                                                           |
 | **Localization**     | IStringLocalizer + .resx (Arabic/English)                            |
 | **Logging**          | Serilog                                                              |
@@ -642,7 +642,7 @@ See [`whatsapp-sender/README.md`](../whatsapp-sender/README.md), [`whatsapp-serv
 services:
   sqlserver: # SQL Server 2022 (internal-only, healthcheck via SQLCMDPASSWORD, volume sqlserver-data)
   provision: # One-shot initializer (--provision-database) after sqlserver is healthy
-  api:       # ASP.NET Core 8 (non-root user app) → 127.0.0.1:${API_PORT:-5000}:8080
+  api:       # ASP.NET Core 10 (non-root user app) → 127.0.0.1:${API_PORT:-5000}:8080
 ```
 
 ```mermaid
@@ -663,7 +663,7 @@ graph LR
 ### Prerequisites
 
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/) (with Docker Compose v2)
-- [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) (for standalone local development)
+- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (for standalone local development)
 
 ### 1. Clone & Configure `.env`
 
@@ -673,7 +673,7 @@ cd GraduationProject
 cp .env.example .env
 ```
 
-Edit `.env` and populate all required secrets (`MSSQL_SA_PASSWORD`, `WASLA_APP_PASSWORD`, `WASLA_MIGRATOR_PASSWORD`, `JWT_KEY`, `QR_TOKEN_AES_KEY`, and `CUSTOM_WHATSAPP_TOKEN`). `.env` is ignored by Git and excluded from Docker build contexts.
+Edit `.env` and populate all required secrets (`MSSQL_SA_PASSWORD`, `WASLA_APP_PASSWORD`, `WASLA_MIGRATOR_PASSWORD`, `JWT_KEY`, `QR_TOKEN_AES_KEY`, and `CUSTOM_WHATSAPP_TOKEN`). `.env` is ignored by Git and excluded from Docker build contexts. Check AutoMapper 16 licensing requirements before deploying and set `AUTOMAPPER_LICENSE_KEY` if your deployment requires a license key.
 
 > **Existing SQL Server volumes:** If you reuse an existing `sqlserver-data` volume, you must keep the original `MSSQL_SA_PASSWORD` (as well as the original `WASLA_APP_PASSWORD` and `WASLA_MIGRATOR_PASSWORD`). The `provision` service never resets existing login passwords or drops data, and fails fast if supplied credentials do not match the existing volume.
 
@@ -753,6 +753,7 @@ After a Release build, run `pwsh -File tests/StartupConfiguration.Tests.ps1` wit
 | `REFRESH_TOKEN_LONG_EXPIRATION_MINUTES` | `43200`                                               | Extended refresh token lifetime in minutes                                         |
 | `OSRM_BASE_URL`                         | `https://router.project-osrm.org/route/v1/`           | OSRM route base URL (trailing `/` required)                                        |
 | `CUSTOM_WHATSAPP_API_URL`               | `https://whatsapp.wasla.example.com/api/whatsapp/send` | WhatsApp gateway endpoint URL                                                      |
+| `AUTOMAPPER_LICENSE_KEY`                | *(optional, empty)*                                   | Optional AutoMapper 16 license key (`AutoMapper__LicenseKey`); check AutoMapper licensing requirements before deploying |
 | `ConnectionStrings__DefaultConnection`  | *(standalone only)*                                   | Explicit SQL Server connection string when running outside Docker Compose          |
 | `Hangfire__PrepareSchemaIfNecessary`    | `true` (`false` in Compose)                           | Whether the API initializes Hangfire tables on startup                             |
 

@@ -2,7 +2,7 @@
 # Run after dotnet build Wasla.sln -c Release, from any working directory.
 [CmdletBinding()]
 param(
-    [string]$ApiDll = "$PSScriptRoot/../SmartMicrobus.API/bin/Release/net8.0/SmartMicrobus.API.dll"
+    [string]$ApiDll = "$PSScriptRoot/../SmartMicrobus.API/bin/Release/net10.0/SmartMicrobus.API.dll"
 )
 
 $ErrorActionPreference = 'Stop'
