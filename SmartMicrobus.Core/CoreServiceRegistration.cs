@@ -41,7 +41,7 @@ namespace SmartMicrobus.Core
     {
         public static IServiceCollection ConfigureCore(this IServiceCollection services, IConfiguration configuration)
         {
-            services.AddAutoMapper(AppDomain.CurrentDomain.GetAssemblies());
+            services.AddAutoMapper(typeof(CoreServiceRegistration).Assembly);
 
             services.AddAuthentication(options =>
             {

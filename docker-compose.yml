@@ -1,46 +1,68 @@
 services:
-  api:
-    build: .
-    container_name: smartmicrobus-api
-    ports:
-      - "5000:8080"
-    environment:
-      - ASPNETCORE_ENVIRONMENT=Production
-      - ConnectionStrings__DefaultConnection=Server=sqlserver;Database=SmartMicrobusDb;User Id=sa;Password=YourStrong@Pass123;TrustServerCertificate=True;MultipleActiveResultSets=True;
-      - ConnectionStrings__RedisConnection=redis:6379
-    depends_on:
-      sqlserver:
-        condition: service_healthy
-      redis:
-        condition: service_started
-    restart: unless-stopped
-
   sqlserver:
     image: mcr.microsoft.com/mssql/server:2022-latest
-    container_name: smartmicrobus-db
-    ports:
-      - "1433:1433"
     environment:
-      - ACCEPT_EULA=Y
-      - MSSQL_SA_PASSWORD=YourStrong@Pass123
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD:?MSSQL_SA_PASSWORD is required}"
     volumes:
       - sqlserver-data:/var/opt/mssql
     healthcheck:
-      test: /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "YourStrong@Pass123" -C -Q "SELECT 1" || exit 1
-      interval: 10s
+      test:
+        - CMD-SHELL
+        - 'SQLCMDPASSWORD="$$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -Q "SELECT 1" -b </dev/null >/dev/null'
+      interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 12
+      start_period: 15s
     restart: unless-stopped
 
-  redis:
-    image: redis:7-alpine
-    container_name: smartmicrobus-redis
+  provision:
+    build: .
+    command: ["--provision-database"]
+    environment:
+      WASLA_DB_SERVER: sqlserver
+      MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD:?MSSQL_SA_PASSWORD is required}"
+      WASLA_APP_PASSWORD: "${WASLA_APP_PASSWORD:?WASLA_APP_PASSWORD is required}"
+      WASLA_MIGRATOR_PASSWORD: "${WASLA_MIGRATOR_PASSWORD:?WASLA_MIGRATOR_PASSWORD is required}"
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build: .
     ports:
-      - "6379:6379"
+      - "127.0.0.1:${API_PORT:-5000}:8080"
+    environment:
+      ASPNETCORE_ENVIRONMENT: "${ASPNETCORE_ENVIRONMENT:-Production}"
+      ASPNETCORE_HTTP_PORTS: "8080"
+      WASLA_DB_SERVER: sqlserver
+      WASLA_DB_NAME: SmartMicrobusDb
+      WASLA_DB_USER: wasla_app
+      WASLA_APP_PASSWORD: "${WASLA_APP_PASSWORD:?WASLA_APP_PASSWORD is required}"
+      Hangfire__PrepareSchemaIfNecessary: "false"
+      Jwt__Issuer: "${JWT_ISSUER:-https://api.wasla.example.com}"
+      Jwt__Audiences__0: "${JWT_AUDIENCE_0:-https://app.wasla.example.com}"
+      Jwt__Audiences__1: "${JWT_AUDIENCE_1:-https://dashboard.wasla.example.com}"
+      Jwt__Key: "${JWT_KEY:?JWT_KEY is required}"
+      Jwt__EXPIRATION_MINUTES: "${JWT_EXPIRATION_MINUTES:-60}"
+      RefreshToken__EXPIRATION_MINUTES: "${REFRESH_TOKEN_EXPIRATION_MINUTES:-10080}"
+      RefreshToken__LONG_EXPIRATION_MINUTES: "${REFRESH_TOKEN_LONG_EXPIRATION_MINUTES:-43200}"
+      QrToken__AesKey: "${QR_TOKEN_AES_KEY:?QR_TOKEN_AES_KEY is required}"
+      Osrm__BaseUrl: "${OSRM_BASE_URL:-https://router.project-osrm.org/route/v1/}"
+      CustomWhatsApp__ApiUrl: "${CUSTOM_WHATSAPP_API_URL:-https://whatsapp.wasla.example.com/api/whatsapp/send}"
+      CustomWhatsApp__Token: "${CUSTOM_WHATSAPP_TOKEN:?CUSTOM_WHATSAPP_TOKEN is required}"
     volumes:
-      - redis-data:/data
+      - api-images:/app/wwwroot/Images
+      - api-dataprotection-keys:/home/app/.aspnet/DataProtection-Keys
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+      provision:
+        condition: service_completed_successfully
     restart: unless-stopped
 
 volumes:
   sqlserver-data:
-  redis-data:
+  api-images:
+  api-dataprotection-keys:

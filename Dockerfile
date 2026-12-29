@@ -23,13 +23,18 @@ RUN dotnet publish SmartMicrobus.API/SmartMicrobus.API.csproj \
 FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime
 WORKDIR /app
 
-# Install ICU for globalization (Arabic/English localization)
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    libicu-dev \
-    && rm -rf /var/lib/apt/lists/*
-
-EXPOSE 8080
+# Keep full ICU globalization enabled (included in the Debian-based aspnet:8.0 image)
+ENV DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=false \
+    ASPNETCORE_HTTP_PORTS=8080
 
 COPY --from=build /app/publish .
+
+RUN mkdir -p /app/wwwroot/Images /home/app/.aspnet/DataProtection-Keys \
+    && chown -R app:app /app/wwwroot/Images /home/app/.aspnet \
+    && chmod 700 /home/app/.aspnet/DataProtection-Keys
+
+USER app
+
+EXPOSE 8080
 
 ENTRYPOINT ["dotnet", "SmartMicrobus.API.dll"]

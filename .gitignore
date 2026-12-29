@@ -415,3 +415,6 @@ FodyWeavers.xsd
 !/SmartMicrobus.API/Configurations/appsettings.example.json
 /SmartMicrobus.API/DataSeeder.cs
 /SmartMicrobus.API/wwwroot/Wasla.apk
+/SmartMicrobus.API/wwwroot/Images/
+.env*
+!.env.example

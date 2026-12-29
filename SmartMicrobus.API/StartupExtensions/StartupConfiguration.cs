@@ -40,6 +40,74 @@ internal static class StartupConfiguration
                 ReloadOnChange = false
             });
         }
+
+        AddComposeConnectionStringIfConfigured(builder.Configuration);
+    }
+
+    private static void AddComposeConnectionStringIfConfigured(ConfigurationManager configuration)
+    {
+        if (!string.IsNullOrWhiteSpace(configuration["ConnectionStrings:DefaultConnection"]))
+        {
+            return;
+        }
+
+        var appPassword = configuration[DatabaseProvisioner.AppPasswordEnvVar];
+        if (string.IsNullOrWhiteSpace(appPassword))
+        {
+            return;
+        }
+
+        var server = configuration[DatabaseProvisioner.ServerEnvVar];
+        if (string.IsNullOrWhiteSpace(server))
+        {
+            server = DatabaseProvisioner.DefaultServer;
+        }
+
+        var database = configuration[DatabaseProvisioner.DatabaseEnvVar];
+        if (string.IsNullOrWhiteSpace(database))
+        {
+            database = DatabaseProvisioner.DatabaseName;
+        }
+
+        var user = configuration[DatabaseProvisioner.AppUserEnvVar];
+        if (string.IsNullOrWhiteSpace(user))
+        {
+            user = DatabaseProvisioner.AppLoginName;
+        }
+
+        var trustServerCertificate = !bool.TryParse(
+            configuration[DatabaseProvisioner.TrustServerCertificateEnvVar],
+            out var parsedTrust) || parsedTrust;
+
+        try
+        {
+            var sqlBuilder = new SqlConnectionStringBuilder
+            {
+                DataSource = server,
+                InitialCatalog = database,
+                UserID = user,
+                Password = appPassword,
+                Encrypt = true,
+                TrustServerCertificate = trustServerCertificate,
+                MultipleActiveResultSets = true
+            };
+
+            var values = new Dictionary<string, string?>
+            {
+                ["ConnectionStrings:DefaultConnection"] = sqlBuilder.ConnectionString
+            };
+
+            if (string.IsNullOrWhiteSpace(configuration["Hangfire:PrepareSchemaIfNecessary"]))
+            {
+                values["Hangfire:PrepareSchemaIfNecessary"] = "false";
+            }
+
+            configuration.AddInMemoryCollection(values);
+        }
+        catch (Exception ex) when (ex is ArgumentException or FormatException)
+        {
+            // Leave DefaultConnection unset so startup validation reports the field name without leaking values.
+        }
     }
 
     public static IReadOnlyList<string> Validate(IConfiguration configuration)

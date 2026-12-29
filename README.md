@@ -107,7 +107,6 @@ graph TB
 
     subgraph Infrastructure
         SQL[("SQL Server 2022 (+ NetTopologySuite)")]
-        REDIS[("Redis 7 (Cache)")]
         HF["Hangfire (Background Jobs)"]
     end
 
@@ -124,7 +123,6 @@ graph TB
     API --> CORE
     CORE --> INFRA
     INFRA --> SQL
-    INFRA --> REDIS
 
     CORE -->|HTTP| OSRM
     CORE -->|HTTP + x-node-token| WAS
@@ -168,7 +166,7 @@ graph LR
 | :------------------- | :------------------------------------------------------------------- |
 | **Runtime**          | ASP.NET Core 8, C# 12, .NET 8                                        |
 | **Database**         | SQL Server 2022, Entity Framework Core 8, NetTopologySuite (Spatial) |
-| **Cache**            | Redis 7 (distributed), IMemoryCache (in-process)                     |
+| **Cache**            | IMemoryCache (in-process)                                            |
 | **Real-Time**        | SignalR WebSockets (4 hubs)                                          |
 | **Auth**             | ASP.NET Identity, JWT (HMAC-SHA256), Refresh Token Rotation          |
 | **Background Jobs**  | Hangfire with SQL Server Storage + Hangfire.Console                  |
@@ -569,7 +567,7 @@ sequenceDiagram
         OSRM-->>LocationService: {distance, duration, polyline}
         LocationService->>RouteTrackingHub: BroadcastRouteUpdate()
         RouteTrackingHub-->>Passengers: "ReceiveRouteUpdate" {counts, ETA}
-        LocationService->>LocationService: Cache in Redis
+        LocationService->>LocationService: Cache in IMemoryCache
     else Distance ≤ 30 meters
         LocationService->>LocationService: Skip (driver stationary)
     end
@@ -642,17 +640,21 @@ See [`whatsapp-sender/README.md`](../whatsapp-sender/README.md), [`whatsapp-serv
 ```yaml
 # docker-compose.yml — 3 services
 services:
-  api: # ASP.NET Core 8 → port 5000
-  sqlserver: # SQL Server 2022 → port 1433 (healthcheck)
-  redis: # Redis 7 Alpine → port 6379
+  sqlserver: # SQL Server 2022 (internal-only, healthcheck via SQLCMDPASSWORD, volume sqlserver-data)
+  provision: # One-shot initializer (--provision-database) after sqlserver is healthy
+  api:       # ASP.NET Core 8 (non-root user app) → 127.0.0.1:${API_PORT:-5000}:8080
 ```
 
 ```mermaid
 graph LR
-    API["smartmicrobus-api (:5000)"] --> SQL["smartmicrobus-db (:1433)"]
-    API --> RED["smartmicrobus-redis (:6379)"]
+    PROV["provision (--provision-database)"] -->|sa + wasla_migrator| SQL["sqlserver (internal :1433)"]
+    API["api (127.0.0.1:5000)"] -->|wasla_app DML only| SQL
+    API -.->|depends on completion| PROV
     SQL ---|healthcheck| SQL
 ```
+
+- **Least-privilege database roles:** `MSSQL_SA_PASSWORD` is passed only to `sqlserver` and the one-shot `provision` service. `provision` creates `SmartMicrobusDb` (if absent), creates `wasla_migrator` (`db_owner` on `SmartMicrobusDb` only) and `wasla_app` (DML-only `SELECT`/`INSERT`/`UPDATE`/`DELETE` on `dbo` and `HangFire`), initializes Hangfire tables once via `wasla_migrator`, and verifies dedicated login credentials on reruns without resetting passwords or dropping data.
+- **Runtime hardening:** `api` runs as non-root `USER app`, receives only `WASLA_APP_PASSWORD` (never `sa` or `wasla_migrator`), builds `DefaultConnection` safely via `SqlConnectionStringBuilder`, sets `Hangfire__PrepareSchemaIfNecessary=false`, binds only to `127.0.0.1`, and persists uploads and Data Protection keys in named volumes (`api-images` and `api-dataprotection-keys`).
 
 ---
 
@@ -660,30 +662,45 @@ graph LR
 
 ### Prerequisites
 
-- [Docker Desktop](https://www.docker.com/products/docker-desktop/)
-- [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
-- EF Core CLI: `dotnet tool install --global dotnet-ef`
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/) (with Docker Compose v2)
+- [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) (for standalone local development)
 
-### 1. Clone & Start
+### 1. Clone & Configure `.env`
 
 ```bash
 git clone https://github.com/Ibrahim-Hassan74/GraduationProject.git
 cd GraduationProject
-docker-compose up --build
+cp .env.example .env
 ```
 
-### 2. Apply Migrations
+Edit `.env` and populate all required secrets (`MSSQL_SA_PASSWORD`, `WASLA_APP_PASSWORD`, `WASLA_MIGRATOR_PASSWORD`, `JWT_KEY`, `QR_TOKEN_AES_KEY`, and `CUSTOM_WHATSAPP_TOKEN`). `.env` is ignored by Git and excluded from Docker build contexts.
+
+> **Existing SQL Server volumes:** If you reuse an existing `sqlserver-data` volume, you must keep the original `MSSQL_SA_PASSWORD` (as well as the original `WASLA_APP_PASSWORD` and `WASLA_MIGRATOR_PASSWORD`). The `provision` service never resets existing login passwords or drops data, and fails fast if supplied credentials do not match the existing volume.
+
+### 2. Start Provisioner & Runtime
+
+Build and start the full stack (waits for `sqlserver` health, runs `provision` to completion, then starts `api`):
 
 ```bash
-dotnet ef database update \
-  --project SmartMicrobus.Infrastructure \
-  --startup-project SmartMicrobus.API \
-  --connection "Server=localhost,1433;Database=SmartMicrobusDb;User Id=sa;Password=YourStrong@Pass123;TrustServerCertificate=True;"
+docker compose up -d --build
 ```
 
-### 3. Open Swagger
+You can also run the one-shot provisioner explicitly before starting the runtime API:
 
-Navigate to **http://localhost:5000/swagger**
+```bash
+docker compose run --rm provision
+docker compose up -d api
+```
+
+### 3. Application database migrations
+
+Provisioning creates the database and Hangfire tables. A fresh database still needs the application EF Core migrations and initial data before business endpoints can be used. Run migrations in a separate process on the Compose network using the dedicated `wasla_migrator` login and the `sqlserver` hostname. Supply credentials through the deployment environment. Keep migration credentials out of the API service.
+
+For standalone local runs outside Docker Compose, configure `ConnectionStrings__DefaultConnection` directly (or via `appsettings*.json` / User Secrets); standalone mode leaves Hangfire `PrepareSchemaIfNecessary=true` by default.
+
+### 4. Open Swagger
+
+Navigate to **http://127.0.0.1:5000/swagger** (or your configured `API_PORT`).
 
 ---
 
@@ -719,12 +736,25 @@ dotnet SmartMicrobus.API.dll --validate-config
 
 After a Release build, run `pwsh -File tests/StartupConfiguration.Tests.ps1` with PowerShell 7.3 or later to exercise validation and precedence without a database.
 
-| Variable                               | Default              | Description           |
-| :------------------------------------- | :------------------- | :-------------------- |
-| `ASPNETCORE_ENVIRONMENT`               | Production           | Runtime environment   |
-| `ConnectionStrings__DefaultConnection` | Docker SQL           | SQL Server connection |
-| `ConnectionStrings__RedisConnection`   | `redis:6379`         | Redis connection      |
-| `MSSQL_SA_PASSWORD`                    | `YourStrong@Pass123` | SQL Server password   |
+| Variable                                | Default                                               | Description                                                                        |
+| :-------------------------------------- | :---------------------------------------------------- | :--------------------------------------------------------------------------------- |
+| `MSSQL_SA_PASSWORD`                     | *(required, no default)*                              | SQL Server `sa` password (passed only to `sqlserver` and `provision`)              |
+| `WASLA_APP_PASSWORD`                    | *(required, no default)*                              | Runtime `wasla_app` password (passed to `provision` and `api`; DML-only)           |
+| `WASLA_MIGRATOR_PASSWORD`               | *(required, no default)*                              | Migrator `wasla_migrator` password (passed only to `provision`; `db_owner` on DB)  |
+| `JWT_KEY`                               | *(required, no default)*                              | JWT signing key (at least 32 UTF-8 bytes, distinct from `QR_TOKEN_AES_KEY`)        |
+| `QR_TOKEN_AES_KEY`                      | *(required, no default)*                              | Base64-encoded 16, 24, or 32-byte AES key (distinct from `JWT_KEY`)                |
+| `CUSTOM_WHATSAPP_TOKEN`                 | *(required, no default)*                              | WhatsApp gateway header token                                                      |
+| `API_PORT`                              | `5000`                                                | Loopback host port bound on `127.0.0.1`                                            |
+| `ASPNETCORE_ENVIRONMENT`                | `Production`                                          | Runtime environment                                                                |
+| `JWT_ISSUER`                            | `https://api.wasla.example.com`                       | JWT issuer (`Jwt__Issuer`)                                                         |
+| `JWT_AUDIENCE_0` / `JWT_AUDIENCE_1`     | `https://app.wasla.example.com` / `https://dashboard.wasla.example.com` | JWT audiences (`Jwt__Audiences__0` / `__1`)                                        |
+| `JWT_EXPIRATION_MINUTES`                | `60`                                                  | Access token lifetime in minutes                                                   |
+| `REFRESH_TOKEN_EXPIRATION_MINUTES`      | `10080`                                               | Standard refresh token lifetime in minutes                                         |
+| `REFRESH_TOKEN_LONG_EXPIRATION_MINUTES` | `43200`                                               | Extended refresh token lifetime in minutes                                         |
+| `OSRM_BASE_URL`                         | `https://router.project-osrm.org/route/v1/`           | OSRM route base URL (trailing `/` required)                                        |
+| `CUSTOM_WHATSAPP_API_URL`               | `https://whatsapp.wasla.example.com/api/whatsapp/send` | WhatsApp gateway endpoint URL                                                      |
+| `ConnectionStrings__DefaultConnection`  | *(standalone only)*                                   | Explicit SQL Server connection string when running outside Docker Compose          |
+| `Hangfire__PrepareSchemaIfNecessary`    | `true` (`false` in Compose)                           | Whether the API initializes Hangfire tables on startup                             |
 
 ---
 
@@ -762,8 +792,9 @@ GraduationProject/
 ├── SmartMicrobus.Infrastructure/
 │   ├── Repository/           # 17 repository implementations + UnitOfWork
 │   └── Data/                 # ApplicationDbContext + Migrations
-├── Dockerfile                # Multi-stage build
-├── docker-compose.yml        # API + SQL Server + Redis
+├── Dockerfile                # Multi-stage build (non-root app user)
+├── docker-compose.yml        # API + Provisioner + SQL Server
+├── .env.example              # Compose environment template (empty secrets)
 └── .dockerignore
 ```
 

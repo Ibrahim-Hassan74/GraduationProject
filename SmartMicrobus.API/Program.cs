@@ -8,6 +8,16 @@ using SmartMicrobus.API.StartupExtensions;
 using SmartMicrobus.Core;
 using SmartMicrobus.Infrastructure;
 
+if (DatabaseProvisioner.HasProvisionFlag(args))
+{
+    if (args.Length != 1)
+    {
+        Console.Error.WriteLine("Run --provision-database separately from other commands.");
+        return 1;
+    }
+    return await DatabaseProvisioner.RunFromEnvironmentAsync();
+}
+
 var validateConfigOnly = StartupConfiguration.ExtractValidateConfigFlag(args, out var builderArgs);
 
 WebApplicationBuilder builder;
@@ -37,7 +47,7 @@ if (validateConfigOnly)
 
 builder.Services.ConfigureServices(builder.Configuration);
 
-builder.Services.ConfigureInfrastructure(builder.Configuration);
+builder.Services.ConfigureInfrastructure();
 
 builder.Services.ConfigureCore(builder.Configuration);
 

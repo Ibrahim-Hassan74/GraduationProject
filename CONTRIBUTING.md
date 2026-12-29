@@ -30,13 +30,18 @@ We welcome contributions of all kinds from anyone. You don't have to be a senior
 
 ### Setup Instructions
 
-1. Run `docker-compose up -d` to start SQL Server and Redis.
-2. Apply database migrations:
+1. Copy `.env.example` to `.env` and fill in the required secret values (`MSSQL_SA_PASSWORD`, `WASLA_APP_PASSWORD`, `WASLA_MIGRATOR_PASSWORD`, `JWT_KEY`, `QR_TOKEN_AES_KEY`, and `CUSTOM_WHATSAPP_TOKEN`). If reusing an existing `sqlserver-data` volume, supply the original `MSSQL_SA_PASSWORD` and login passwords because `provision` never resets passwords or drops data.
+2. Build and start the Docker Compose stack (SQL Server is internal-only with no host port published):
    ```bash
-   dotnet ef database update --project SmartMicrobus.Infrastructure --startup-project SmartMicrobus.API
+   docker compose up -d --build
    ```
-3. Run the API project (`SmartMicrobus.API`).
-4. Access the Swagger UI at `http://localhost:5000/swagger`.
+   Or run the one-shot database provisioner explicitly first:
+   ```bash
+   docker compose run --rm provision
+   docker compose up -d api
+   ```
+3. Future EF Core migrations targeting the Compose database should run inside the Compose network using `wasla_migrator` (see the `README.md` Docker deployment section). For standalone local runs outside Compose, configure `ConnectionStrings__DefaultConnection` directly via environment variables, User Secrets, or local `appsettings*.json`.
+4. Access the Swagger UI at `http://127.0.0.1:5000/swagger` (or your configured `API_PORT`).
 
 ## Branch Naming Convention
 

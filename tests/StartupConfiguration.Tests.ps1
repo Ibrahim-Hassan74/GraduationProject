@@ -92,6 +92,11 @@ try {
     Test-StartupConfiguration 'malformed connection' @{ConnectionStrings__DefaultConnection='invalid=private-canary'} 'DefaultConnection'
     Test-StartupConfiguration 'unspecified database' @{ConnectionStrings__DefaultConnection='Server=localhost'} 'DefaultConnection'
     Test-StartupConfiguration 'unspecified server' @{ConnectionStrings__DefaultConnection='Database=Smoke'} 'DefaultConnection'
+    Test-StartupConfiguration 'Compose password with punctuation' @{
+        ConnectionStrings__DefaultConnection=''
+        WASLA_APP_PASSWORD="private-canary;'=x"
+    }
+    Test-StartupConfiguration 'validation never provisions' @{} 'separately' @('--provision-database')
 
     $config = $work.CreateSubdirectory('Configurations')
     Set-Content "$config/appsettings.json" '{"Jwt":{"EXPIRATION_MINUTES":"invalid"}}'
