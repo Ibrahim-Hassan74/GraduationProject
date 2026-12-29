@@ -2,14 +2,13 @@
 FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
 WORKDIR /src
 
-# Copy solution and project files first (for layer caching)
-COPY GraduationProject.slnx .
+# Copy project files first (for layer caching)
 COPY SmartMicrobus.API/SmartMicrobus.API.csproj SmartMicrobus.API/
 COPY SmartMicrobus.Core/SmartMicrobus.Core.csproj SmartMicrobus.Core/
 COPY SmartMicrobus.Infrastructure/SmartMicrobus.Infrastructure.csproj SmartMicrobus.Infrastructure/
 
 # Restore dependencies
-RUN dotnet restore GraduationProject.slnx
+RUN dotnet restore SmartMicrobus.API/SmartMicrobus.API.csproj
 
 # Copy everything else
 COPY . .
