@@ -48,10 +48,10 @@ We welcome contributions of all kinds from anyone. You don't have to be a senior
 Run these commands from the repository root with the .NET 10 SDK and PowerShell 7.3 or later. The tests use temporary files and require no SQL Server or service credentials.
 
 ```sh
-dotnet build Wasla.sln -c Release
-dotnet test Wasla.sln -c Release --no-build
+dotnet build Wasla.slnx -c Release
+dotnet test Wasla.slnx -c Release --no-build
 pwsh -File tests/StartupConfiguration.Tests.ps1
-dotnet package list --project Wasla.sln --vulnerable --include-transitive
+dotnet package list --project Wasla.slnx --vulnerable --include-transitive
 ```
 
 ## Branch Naming Convention
