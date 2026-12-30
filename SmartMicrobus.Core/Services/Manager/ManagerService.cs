@@ -195,7 +195,8 @@ namespace SmartMicrobus.Core.Services.Manager
                 worksheet.Cell(row, 5).Value = trip.StartedAt.ToString("yyyy-MM-dd HH:mm");
                 worksheet.Cell(row, 6).Value = trip.EndedAt?.ToString("yyyy-MM-dd HH:mm") ?? "N/A";
                 worksheet.Cell(row, 7).Value = trip.DistanceKm;
-                worksheet.Cell(row, 8).Value = trip.TotalAmount;
+                if (trip.Status == TripStatus.Completed)
+                    worksheet.Cell(row, 8).Value = trip.TotalAmount;
                 worksheet.Cell(row, 9).Value = trip.Status.ToString();
                 row++;
             }

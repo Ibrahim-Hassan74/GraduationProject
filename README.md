@@ -351,7 +351,7 @@ erDiagram
 | `UserRole`              | Admin, Manager, Staff, Driver, Passenger, Owner | JWT claims, `[Authorize]` |
 | `DriverDashboardStatus` | Available, InQueue, OnTrip                      | Driver mobile app         |
 | `QueueStatus`           | Waiting, YourTurn, Skipped, InTrip              | Queue management          |
-| `TripStatus`            | Started, Completed, Cancelled                   | Trip lifecycle            |
+| `TripStatus`            | Started, Completed, Cancelled, Expired          | Trip lifecycle            |
 | `ReportStatus`          | Pending, Reviewed                               | Complaint resolution      |
 | `TransportMode`         | Driving, Walking                                | OSRM route queries        |
 
@@ -478,6 +478,10 @@ sequenceDiagram
 | GET    | `/export-station-microbuses` | Manager | Excel: all microbuses      |
 | GET    | `/export-reports`            | Manager | Excel: reports             |
 | POST   | `/check-in`                  | Manager | QR scan (manager role)     |
+| GET    | `/trips/overdue?page=1`      | Manager | Pending reviews, 50 per page |
+| POST   | `/trips/{tripId}/extend`     | Manager | Grant one extension |
+| POST   | `/trips/{tripId}/confirm`    | Manager | Verify completion |
+| POST   | `/trips/{tripId}/cancel`     | Manager | Record an interrupted trip |
 | GET    | `/{driverId}/driver-history` | Manager | View any driver's history  |
 
 ### Routes (`/api/v1/Routes`)
@@ -581,16 +585,28 @@ sequenceDiagram
 | :--------------------- | :--------------------------- | :----------------------------------------------------------- |
 | **Daily Queue Reset**  | Midnight in `Africa/Cairo` | Resets counters only for empty queues. Waiting drivers keep their order and join times. |
 | **Trip overdue check** | At the estimated arrival time | Marks the specific trip overdue once if it is still open. |
-| **Trip reconciliation** | Every five minutes | Retries missing schedules and flags overdue trips even if the original job disappeared. |
+| **Trip reconciliation** | Every five minutes | Recovers missed schedules, sends due reminders and releases expired trips. |
 
-Checkout saves a UTC deadline using 30 km/h, then schedules the check after commit. A trip stays `Started` until the driver ends it manually or staff check the same driver and bus into the destination's outbound queue. If the return route is missing, the driver can still end the trip manually. Overdue trips stay out of completed history and earnings.
+### Trip deadlines and review
 
-Use this query to review open trips that are past due or have no recorded deadline. Older trips keep their unknown deadline until an operator verifies their state.
+Checkout saves an estimated arrival time using 30 km/h and schedules a trip-specific check after commit. Drivers can end a trip manually. Checking the same driver and bus into the destination's outbound queue also completes it. If the return route is missing, the driver can still finish manually.
+
+| Time | Effect on an open trip |
+| --- | --- |
+| Estimated arrival | Flag the trip as overdue. It remains active and appears in the departure manager's review list. |
+| 30 minutes past arrival estimate | Remind the driver once. |
+| Estimated arrival plus the greater of two hours or the original estimated duration | Set `Expired` (4), record `EndedAt` and reason `Timeout`, release the driver and vehicle, and clear live tracking. |
+
+A 15 km trip expires 2½ hours after checkout. A 90 km trip expires after 6 hours. Reconciliation acts on the next run, so allow up to five minutes under normal operation. After downtime, a trip past its cutoff expires without a burst of old alerts. The driver dashboard emits `TripAlert` with `tripId`, `stage` (`Overdue`, `Reminder` or `Expired`) and `expiresAt`. SignalR delivery is best effort. Refresh the dashboard after reconnecting to see the current state.
+
+The departure station manager can review open overdue trips and unresolved expired trips at `GET /api/v1/Manager/trips/overdue`. Post `{"reason":"Traffic","extensionMinutes":60}` to `/api/v1/Manager/trips/{tripId}/extend` before the cutoff. One extension of 1–120 minutes moves the cutoff and preserves the original ETA. For `/confirm` or `/cancel`, send only a reason of 1–500 characters. Both decisions are final. The API records the actor, time and reason for each action. Confirming an expired trip preserves its closure time and records the later review separately. Only completed trips count toward completed totals and earnings.
+
+The migration calculates expiry from stored timestamps. Older active trips without an ETA get a two-hour review window from migration and keep their ETA unknown. Check the backlog before starting workers. The rollback guard stops schema downgrade if it would lose an expiry or review record. Use a verified backup in that case.
 
 ```sql
-SELECT Id, DriverId, MicrobusId, RouteId, StartedAt, ExpectedEndAt, OverdueAt, ScheduledJobId
+SELECT Id, DriverId, MicrobusId, StationId, Status, StartedAt, ExpectedEndAt, ExpiresAt, OverdueAt
 FROM dbo.Trips
-WHERE Status = 1 AND (ExpectedEndAt IS NULL OR ExpectedEndAt <= SYSUTCDATETIME())
+WHERE Status = 4 OR (Status = 1 AND (ExpectedEndAt IS NULL OR ExpectedEndAt <= SYSUTCDATETIME()))
 ORDER BY StartedAt;
 ```
 

@@ -17,8 +17,6 @@ namespace SmartMicrobus.Core.Services.Staff
 {
     public class StaffService : IStaffService
     {
-        private const double MinBusSpeedKmPerHour = 30;
-
         private readonly IUnitOfWork _unitOfWork;
         private readonly IMicrobusRepository _microbusRepository;
         private readonly IQueueRepository _queueRepository;
@@ -218,7 +216,7 @@ namespace SmartMicrobus.Core.Services.Staff
                 return failureResponse;
 
             if (endedTrip != null)
-                _routeTrackingNotificationService.RemoveDriverEta(endedTrip.RouteId, payload.DriverId);
+                _routeTrackingNotificationService.RemoveTripEta(endedTrip.RouteId, endedTrip.Id);
 
             await _dashboardRealtimeService.PushDashboard(payload.DriverId);
             await _queueNotificationService.NotifyDriverAdded(committedQueueId, queueResponse!);
@@ -333,7 +331,7 @@ namespace SmartMicrobus.Core.Services.Staff
                     }
 
                     var now = _timeProvider.GetUtcNow();
-                    if (!TryCalculateExpectedEndAt(route.DistanceKm, now, out var expectedEndAt))
+                    if (!TripDeadlines.TryCalculate(route.DistanceKm, now, out var expectedEndAt, out var expiresAt))
                     {
                         failureResponse = ApiResponseFactory.BadRequest(_localizer["InvalidRoute"]);
                         return;
@@ -348,6 +346,7 @@ namespace SmartMicrobus.Core.Services.Staff
                         StationId = route.FromStationId,
                         StartedAt = now,
                         ExpectedEndAt = expectedEndAt,
+                        ExpiresAt = expiresAt,
                         Status = TripStatus.Started,
                         PassengerCount = microbus.PassengerCount,
                         TotalAmount = microbus.PassengerCount * route.Price,
@@ -390,27 +389,6 @@ namespace SmartMicrobus.Core.Services.Staff
                 await _routeTrackingNotificationService.NotifyRouteUpdated(reverseRoute.Id);
 
             return ApiResponseFactory.Success(_localizer["Queue_Scan_Success"]);
-        }
-
-        private static bool TryCalculateExpectedEndAt(
-            double distanceKm,
-            DateTimeOffset startedAt,
-            out DateTimeOffset expectedEndAt)
-        {
-            expectedEndAt = default;
-            if (!double.IsFinite(distanceKm) || distanceKm < 0)
-                return false;
-
-            var estimatedHours = distanceKm / MinBusSpeedKmPerHour;
-            if (estimatedHours >= (DateTimeOffset.MaxValue - startedAt).TotalHours)
-                return false;
-
-            var duration = TimeSpan.FromHours(estimatedHours);
-            if (duration < TimeSpan.Zero || duration > DateTimeOffset.MaxValue - startedAt)
-                return false;
-
-            expectedEndAt = startedAt.Add(duration);
-            return true;
         }
     }
 }

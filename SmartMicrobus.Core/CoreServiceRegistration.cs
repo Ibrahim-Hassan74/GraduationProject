@@ -165,6 +165,7 @@ namespace SmartMicrobus.Core
             services.AddScoped<IFavoriteRouteService, FavoriteRouteService>();
             services.AddScoped<IReportService, ReportService>();
             services.AddScoped<ITripService, TripService>();
+            services.AddScoped<ITripReviewService, TripReviewService>();
             services.AddScoped<DriverDashboardRealtimeService>();
             services.AddScoped<IOsrmRouteService, OsrmRouteService>();
             services.AddScoped<IStationsService, StationsService>();

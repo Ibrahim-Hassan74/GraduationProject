@@ -50,6 +50,10 @@ namespace SmartMicrobus.Core.Services.Drivers
             if (longitude < -180 || longitude > 180)
                 return ApiResponseFactory.BadRequest(_localizer["InvalidLongitude"]);
 
+            var trip = await _tripRepository.GetTripByDriverIdAsync(driverId);
+            if (trip == null)
+                return ApiResponseFactory.NotFound(_localizer["TripNotFound"]);
+
             var location = new DriverLocationResponse
             {
                 DriverId = driverId,
@@ -59,7 +63,7 @@ namespace SmartMicrobus.Core.Services.Drivers
             };
 
            
-            if (_cache.TryGetValue(CacheKeyPrefix + driverId, out DriverLocationResponse? oldLocation))
+            if (_cache.TryGetValue(CacheKeyPrefix + trip.Id, out DriverLocationResponse? oldLocation))
             {
                 var distance = CalculateDistanceInMeters(
                     oldLocation.Latitude, oldLocation.Longitude,
@@ -74,13 +78,6 @@ namespace SmartMicrobus.Core.Services.Drivers
             {
                 SlidingExpiration = TimeSpan.FromHours(1)
             };
-
-            _cache.Set(CacheKeyPrefix + driverId, location, cacheOptions);
-
-            var trip = await _tripRepository.GetTripByDriverIdAsync(driverId);
-
-            if (trip == null)
-                return ApiResponseFactory.NotFound(_localizer["TripNotFound"]);
 
            
             var route = await _osrmRouteService.GetRouteAsync(new RouteRequest
@@ -101,12 +98,15 @@ namespace SmartMicrobus.Core.Services.Drivers
             };
 
           
-            await _locationBroadcastService.BroadcastDriverLocationAsync(driverId, routeDTO);
-
-            // --- Real-time route ETA update (piggybacked on existing OSRM result) ---
             var returnDuration = await GetOrComputeReturnTripDurationAsync(trip);
             var totalEta = (int)Math.Ceiling(route.Duration + returnDuration + TurnaroundMinutes);
-            await _routeTrackingNotificationService.UpdateDriverEtaAsync(trip.RouteId, driverId, totalEta);
+            // Routing may finish after expiry or after this driver has already departed again.
+            if (await _tripRepository.GetStartedTripForLifecycleAsync(trip.Id) == null)
+                return ApiResponseFactory.NotFound(_localizer["TripNotFound"]);
+
+            _cache.Set(CacheKeyPrefix + trip.Id, location, cacheOptions);
+            await _routeTrackingNotificationService.UpdateTripEtaAsync(trip.RouteId, trip.Id, totalEta);
+            await _locationBroadcastService.BroadcastDriverLocationAsync(driverId, routeDTO);
 
             return ApiResponseFactory.Success(_localizer["LocationUpdated"]);
         }
@@ -124,7 +124,7 @@ namespace SmartMicrobus.Core.Services.Drivers
             DateTimeOffset? lastUpdated = trip.StartedAt;
 
             
-            if (_cache.TryGetValue(CacheKeyPrefix + driverId, out DriverLocationResponse? location))
+            if (_cache.TryGetValue(CacheKeyPrefix + trip.Id, out DriverLocationResponse? location))
             {
                 latitude = location?.Latitude ?? latitude;
                 longitude = location?.Longitude ?? longitude;

@@ -26,6 +26,9 @@ namespace SmartMicrobus.Infrastructure.Data.Configuration
             builder.Property(t => t.CompletionReason)
                 .HasMaxLength(32);
 
+            builder.Property(t => t.ExtensionReason).HasMaxLength(500);
+            builder.Property(t => t.ReviewReason).HasMaxLength(500);
+
             builder.HasOne(t => t.Driver)
                 .WithMany()
                 .HasForeignKey(t => t.DriverId)

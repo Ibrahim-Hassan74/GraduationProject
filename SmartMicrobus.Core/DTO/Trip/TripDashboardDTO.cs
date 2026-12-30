@@ -9,6 +9,10 @@
         public string RouteTo { get; set; } = null!;
 
         public DateTimeOffset StartedAt { get; set; }
+        public DateTimeOffset? ExpectedEndAt { get; set; }
+        public DateTimeOffset? OverdueAt { get; set; }
+        public DateTimeOffset? ExpiresAt { get; set; }
+        public DateTimeOffset? ReminderSentAt { get; set; }
 
         public double DistanceKm { get; set; }
 

@@ -62,7 +62,7 @@ namespace SmartMicrobus.Core.Services.Drivers
                 return ApiResponseFactory.Failure(_localizer["NoActiveTripFound"], 404);
             }
 
-            _routeTrackingNotificationService.RemoveDriverEta(trip.RouteId, actorId);
+            _routeTrackingNotificationService.RemoveTripEta(trip.RouteId, trip.Id);
             await _driverDashboardRealtime.PushDashboard(actorId);
             await _routeTrackingNotificationService.NotifyRouteUpdated(trip.RouteId);
             var reverse = await _routeRepository.GetByStationsAsync(trip.Route.ToStationId, trip.Route.FromStationId);
@@ -93,24 +93,106 @@ namespace SmartMicrobus.Core.Services.Drivers
 
         public async Task MarkTripOverdueIfStartedAsync(Guid tripId)
         {
-            if (await _tripRepository.TryMarkOverdueIfStartedAsync(tripId, _timeProvider.GetUtcNow()))
-                _logger.LogWarning("Flagged trip {TripId} as overdue.", tripId);
+            var trip = await _tripRepository.GetStartedTripForLifecycleAsync(tripId);
+            if (trip == null)
+                return;
+
+            await ProcessDueTripAsync(trip);
         }
 
         public async Task ReconcileTripSchedulesAsync()
         {
-            var now = _timeProvider.GetUtcNow();
-            var marked = await _tripRepository.MarkDueStartedTripsOverdueAsync(now);
-            if (marked > 0)
-                _logger.LogWarning("Flagged {Count} overdue trips during reconciliation.", marked);
+            var dueTrips = await _tripRepository.GetDueStartedTripsAsync(_timeProvider.GetUtcNow());
+            foreach (var trip in dueTrips)
+            {
+                await ProcessDueTripAsync(trip);
+            }
 
-            var missingSchedules = await _tripRepository.GetStartedTripsMissingScheduleAsync(now);
+            var missingSchedules = await _tripRepository.GetStartedTripsMissingScheduleAsync(_timeProvider.GetUtcNow());
             foreach (var (tripId, expectedEndAt) in missingSchedules)
             {
                 if (expectedEndAt <= _timeProvider.GetUtcNow())
                     await MarkTripOverdueIfStartedAsync(tripId);
                 else
                     await ScheduleOverdueCheckAsync(tripId, expectedEndAt);
+            }
+        }
+
+        // Apply only the most recent stage after downtime. If another writer wins, a
+        // later sweep can pick up any remaining work using the new persisted deadline.
+        private async Task ProcessDueTripAsync(DueTripSnapshot trip)
+        {
+            var now = _timeProvider.GetUtcNow();
+            if (trip.ExpiresAt is { } cutoff && cutoff <= now)
+            {
+                if (await _tripRepository.TryExpireStartedTripAsync(trip.TripId, now, cutoff))
+                {
+                    _logger.LogInformation("Expired trip {TripId} after timeout.", trip.TripId);
+                    await NotifyTripExpiredAsync(trip, cutoff);
+                }
+                return;
+            }
+
+            if (trip.ExpectedEndAt is not { } eta || eta > now || trip.ReminderSentAt != null)
+                return;
+
+            if (trip.ExpiresAt is { } expires && eta <= now - TripDeadlines.ReminderDelay)
+            {
+                if (await _tripRepository.TryMarkReminderSentAsync(trip.TripId, now, expires))
+                    await SendAlertAsync(trip, TripDeadlines.ReminderStage, expires);
+                return;
+            }
+
+            if (trip.OverdueAt == null &&
+                await _tripRepository.TryMarkOverdueIfStartedAsync(trip.TripId, now, trip.ExpiresAt) &&
+                trip.ExpiresAt is { } deadline)
+                await SendAlertAsync(trip, TripDeadlines.OverdueStage, deadline);
+        }
+
+        private Task SendAlertAsync(DueTripSnapshot trip, string stage, DateTimeOffset expiresAt) =>
+            TryNotifyAsync(trip.TripId, stage, () =>
+                _driverDashboardRealtime.SendTripAlert(trip.DriverId, trip.TripId, stage, expiresAt));
+
+        private async Task NotifyTripExpiredAsync(DueTripSnapshot trip, DateTimeOffset expiresAt)
+        {
+            try
+            {
+                _routeTrackingNotificationService.RemoveTripEta(trip.RouteId, trip.TripId);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(
+                    "Trip {TripId} expired, ETA cleanup failed ({ErrorType}).",
+                    trip.TripId, ex.GetType().Name);
+            }
+
+            await SendAlertAsync(trip, TripDeadlines.ExpiredStage, expiresAt);
+
+            await TryNotifyAsync(trip.TripId, "driver dashboard update", () =>
+                _driverDashboardRealtime.PushDashboard(trip.DriverId));
+
+            await TryNotifyAsync(trip.TripId, "route update", () =>
+                _routeTrackingNotificationService.NotifyRouteUpdated(trip.RouteId));
+
+            await TryNotifyAsync(trip.TripId, "reverse route update", async () =>
+            {
+                var reverse = await _routeRepository.GetByStationsAsync(trip.ToStationId, trip.FromStationId);
+                if (reverse != null)
+                    await _routeTrackingNotificationService.NotifyRouteUpdated(reverse.Id);
+            });
+        }
+
+        private async Task TryNotifyAsync(Guid tripId, string operation, Func<Task> action)
+        {
+            try
+            {
+                await action();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(
+                    "Trip {TripId} lifecycle update saved, {Operation} failed ({ErrorType}).",
+                    tripId, operation, ex.GetType().Name);
             }
         }
 

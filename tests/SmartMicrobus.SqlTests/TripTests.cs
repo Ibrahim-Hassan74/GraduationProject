@@ -10,7 +10,7 @@ using Xunit;
 namespace SmartMicrobus.SqlTests;
 
 [Collection(nameof(SqlServerFixture))]
-public sealed class TripTests(SqlServerFixture server)
+public sealed partial class TripTests(SqlServerFixture server)
 {
     private static async Task<Trip> Depart(TransitScenario s, Microbus bus)
     {
@@ -101,7 +101,10 @@ public sealed class TripTests(SqlServerFixture server)
             return 0;
         });
         s.Events.Scheduled.Clear();
-        s.Clock.Advance(TimeSpan.FromDays(1));
+        // Upgraded rows get a bounded review window without inventing an ETA.
+        var cutoff = await s.Read(db => db.Trips.Where(t => t.Id == trip.Id).Select(t => t.ExpiresAt).SingleAsync());
+        Assert.NotNull(cutoff);
+        s.Clock.Advance(cutoff.Value - s.Clock.GetUtcNow() - TimeSpan.FromMinutes(1));
         await Reconcile(s);
         await Timer(s, trip.Id);
         var legacy = await s.Read(db => db.Trips.SingleAsync(t => t.Id == trip.Id));
@@ -109,7 +112,15 @@ public sealed class TripTests(SqlServerFixture server)
         Assert.Null(legacy.OverdueAt);
         Assert.Equal(TripStatus.Started, legacy.Status);
         Assert.Empty(s.Events.Scheduled);
-        Assert.True((await Manual(s, trip.DriverId)).Success);
+        if (sameDriver)
+            Assert.True((await Manual(s, trip.DriverId)).Success);
+        else
+        {
+            s.Clock.Advance(TimeSpan.FromMinutes(1));
+            await Reconcile(s);
+            Assert.Equal(TripStatus.Expired, await s.Read(db => db.Trips
+                .Where(t => t.Id == trip.Id).Select(t => t.Status).SingleAsync()));
+        }
     }
 
     [Fact]

@@ -20,6 +20,16 @@ namespace SmartMicrobus.Core.Domain.Entities
         public DateTimeOffset? EndedAt { get; set; }
         public DateTimeOffset? ExpectedEndAt { get; set; }
         public DateTimeOffset? OverdueAt { get; set; }
+        public DateTimeOffset? ReminderSentAt { get; set; }
+        public DateTimeOffset? ExpiresAt { get; set; }
+        // There can be one extension and one final review. Keep both audit records.
+        public DateTimeOffset? ExtendedAt { get; set; }
+        public Guid? ExtendedBy { get; set; }
+        public int? ExtensionMinutes { get; set; }
+        public string? ExtensionReason { get; set; }
+        public DateTimeOffset? ReviewedAt { get; set; }
+        public Guid? ReviewedBy { get; set; }
+        public string? ReviewReason { get; set; }
         public string? ScheduledJobId { get; set; }
         public string? CompletionReason { get; set; }
 

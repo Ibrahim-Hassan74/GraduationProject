@@ -5,6 +5,7 @@ namespace SmartMicrobus.Core.Enums
     {
         Started = 1,
         Completed = 2,
-        Cancelled = 3
+        Cancelled = 3,
+        Expired = 4
     }
 }

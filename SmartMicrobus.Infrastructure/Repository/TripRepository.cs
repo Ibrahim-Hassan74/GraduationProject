@@ -1,8 +1,10 @@
+using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using SmartMicrobus.Core.Domain.Entities;
 using SmartMicrobus.Core.DTO.Driver;
 using SmartMicrobus.Core.DTO.Trip;
 using SmartMicrobus.Core.Enums;
+using SmartMicrobus.Core.Helper;
 using SmartMicrobus.Core.RepositoryContracts;
 using SmartMicrobus.Infrastructure.Data;
 
@@ -87,18 +89,97 @@ namespace SmartMicrobus.Infrastructure.Repository
             return affected == 1;
         }
 
-        private IQueryable<Trip> DueTrips(DateTimeOffset now) => _context.Trips.Where(t =>
-            t.Status == TripStatus.Started && t.ExpectedEndAt <= now && t.OverdueAt == null);
+        private static readonly Expression<Func<Trip, DueTripSnapshot>> ToLifecycleSnapshot = t =>
+            new DueTripSnapshot(
+                t.Id,
+                t.DriverId,
+                t.RouteId,
+                t.Route.FromStationId,
+                t.Route.ToStationId,
+                t.ExpectedEndAt,
+                t.OverdueAt,
+                t.ReminderSentAt,
+                t.ExpiresAt);
 
-        public async Task<bool> TryMarkOverdueIfStartedAsync(Guid tripId, DateTimeOffset now)
+        public Task<DueTripSnapshot?> GetStartedTripForLifecycleAsync(Guid tripId) =>
+            _context.Trips
+                .AsNoTracking()
+                .Where(t => t.Id == tripId && t.Status == TripStatus.Started)
+                .Select(ToLifecycleSnapshot)
+                .SingleOrDefaultAsync();
+
+        public Task<List<DueTripSnapshot>> GetDueStartedTripsAsync(DateTimeOffset now)
         {
-            var affected = await DueTrips(now).Where(t => t.Id == tripId)
+            var reminderCutoff = now - TripDeadlines.ReminderDelay;
+            return _context.Trips
+                .AsNoTracking()
+                .Where(t =>
+                    t.Status == TripStatus.Started &&
+                    ((t.ExpiresAt != null && t.ExpiresAt <= now) ||
+                     (t.ExpectedEndAt != null && t.OverdueAt == null && t.ExpectedEndAt <= now) ||
+                     (t.ExpectedEndAt != null && t.ExpiresAt != null && t.ReminderSentAt == null && t.ExpectedEndAt <= reminderCutoff)))
+                .OrderBy(t => t.ExpiresAt ?? t.ExpectedEndAt)
+                .ThenBy(t => t.Id)
+                .Select(ToLifecycleSnapshot)
+                .ToListAsync();
+        }
+
+        public async Task<bool> TryMarkOverdueIfStartedAsync(
+            Guid tripId, DateTimeOffset now, DateTimeOffset? expectedExpiresAt)
+        {
+            var reminderCutoff = now - TripDeadlines.ReminderDelay;
+            var affected = await _context.Trips
+                .Where(t => t.Id == tripId && t.Status == TripStatus.Started &&
+                    t.OverdueAt == null && t.ReminderSentAt == null && t.ExpectedEndAt <= now &&
+                    t.ExpiresAt == expectedExpiresAt &&
+                    (t.ExpiresAt == null || (t.ExpiresAt > now && t.ExpectedEndAt > reminderCutoff)))
                 .ExecuteUpdateAsync(setters => setters.SetProperty(t => t.OverdueAt, now));
             return affected == 1;
         }
 
-        public Task<int> MarkDueStartedTripsOverdueAsync(DateTimeOffset now) =>
-            DueTrips(now).ExecuteUpdateAsync(setters => setters.SetProperty(t => t.OverdueAt, now));
+        public async Task<bool> TryMarkReminderSentAsync(
+            Guid tripId,
+            DateTimeOffset now,
+            DateTimeOffset expectedExpiresAt)
+        {
+            var reminderCutoff = now - TripDeadlines.ReminderDelay;
+            var affected = await _context.Trips
+                .Where(t =>
+                    t.Id == tripId &&
+                    t.Status == TripStatus.Started &&
+                    t.ReminderSentAt == null &&
+                    t.ExpectedEndAt != null &&
+                    t.ExpectedEndAt <= reminderCutoff &&
+                    t.ExpiresAt != null &&
+                    t.ExpiresAt == expectedExpiresAt &&
+                    t.ExpiresAt > now)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(t => t.OverdueAt, t => t.OverdueAt ?? now)
+                    .SetProperty(t => t.ReminderSentAt, now));
+
+            return affected == 1;
+        }
+
+        public async Task<bool> TryExpireStartedTripAsync(
+            Guid tripId,
+            DateTimeOffset now,
+            DateTimeOffset expectedExpiresAt)
+        {
+            var affected = await _context.Trips
+                .Where(t =>
+                    t.Id == tripId &&
+                    t.Status == TripStatus.Started &&
+                    t.ExpiresAt != null &&
+                    t.ExpiresAt == expectedExpiresAt &&
+                    t.ExpiresAt <= now)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(t => t.Status, TripStatus.Expired)
+                    .SetProperty(t => t.EndedAt, now)
+                    .SetProperty(t => t.CompletionReason, TripCompletionReasons.Timeout)
+                    .SetProperty(t => t.OverdueAt, t => t.OverdueAt ?? now));
+
+            return affected == 1;
+        }
 
         public async Task<List<(Guid TripId, DateTimeOffset ExpectedEndAt)>> GetStartedTripsMissingScheduleAsync(DateTimeOffset now)
         {
@@ -109,7 +190,8 @@ namespace SmartMicrobus.Infrastructure.Repository
                     t.OverdueAt == null &&
                     t.ScheduledJobId == null &&
                     t.ExpectedEndAt != null &&
-                    t.ExpectedEndAt > now)
+                    t.ExpectedEndAt > now &&
+                    (t.ExpiresAt == null || t.ExpiresAt > now))
                 .OrderBy(t => t.ExpectedEndAt)
                 .Select(t => new { t.Id, ExpectedEndAt = t.ExpectedEndAt!.Value })
                 .ToListAsync();
