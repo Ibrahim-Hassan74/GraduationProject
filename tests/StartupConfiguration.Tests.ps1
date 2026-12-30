@@ -1,5 +1,5 @@
 #Requires -Version 7.3
-# Run after dotnet build Wasla.sln -c Release, from any working directory.
+# Run after dotnet build Wasla.slnx -c Release, from any working directory.
 [CmdletBinding()]
 param(
     [string]$ApiDll = "$PSScriptRoot/../SmartMicrobus.API/bin/Release/net10.0/SmartMicrobus.API.dll"
