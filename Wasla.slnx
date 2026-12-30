@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="SmartMicrobus.API/SmartMicrobus.API.csproj" />
+  <Project Path="SmartMicrobus.Core/SmartMicrobus.Core.csproj" />
+  <Project Path="SmartMicrobus.Infrastructure/SmartMicrobus.Infrastructure.csproj" />
+  <Project Path="tests/SmartMicrobus.Tests/SmartMicrobus.Tests.csproj" />
+</Solution>

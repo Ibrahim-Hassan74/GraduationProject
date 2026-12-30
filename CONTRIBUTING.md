@@ -41,10 +41,10 @@ We welcome contributions of all kinds from anyone. You don't have to be a senior
 Run these commands from the repository root with the .NET 10 SDK and PowerShell 7.3 or later. The tests use temporary files and require no SQL Server or service credentials.
 
 ```sh
-dotnet build Wasla.sln -c Release
-dotnet test Wasla.sln -c Release --no-build
+dotnet build Wasla.slnx -c Release
+dotnet test Wasla.slnx -c Release --no-build
 pwsh -File tests/StartupConfiguration.Tests.ps1
-dotnet package list --project Wasla.sln --vulnerable --include-transitive
+dotnet package list --project Wasla.slnx --vulnerable --include-transitive
 ```
 
 For the database suite, run `pwsh -File tests/DatabaseSetup.Tests.ps1 -EfTool dotnet-ef` after the Release build with Docker running. It starts a disposable SQL Server 2022 on a random loopback port with synthetic credentials. Omitting `-EfTool` skips the two historical database fixtures.

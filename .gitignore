@@ -11,7 +11,7 @@
 *.sln.docstates
 *.slnx
 *.sln
-!/Wasla.sln
+!/Wasla.slnx
 
 # User-specific files (MonoDevelop/Xamarin Studio)
 *.userprefs
