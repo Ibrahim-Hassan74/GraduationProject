@@ -103,7 +103,13 @@
   </data>
 
   <data name="RegisterDriver_Success" xml:space="preserve">
-    <value>تم تسجيل السائق بنجاح.</value>
+    <value>أدخل الرمز المرسل عبر واتساب لتفعيل حساب السائق.</value>
+  </data>
+  <data name="DriverActivation_Message" xml:space="preserve">
+    <value>رمز تفعيل حساب السائق في وصلة هو *{0}*. لا تُدخل الرمز إلا إذا اخترت كلمة المرور بنفسك، ولا تشاركه مع أي شخص.</value>
+  </data>
+  <data name="DriverActivation_Restart" xml:space="preserve">
+    <value>يرجى بدء تسجيل السائق من جديد واختيار كلمة مرور لطلب رمز جديد.</value>
   </data>
 
   <data name="OTP_Send_Failed" xml:space="preserve">

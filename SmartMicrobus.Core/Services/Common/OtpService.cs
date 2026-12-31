@@ -9,6 +9,7 @@ namespace SmartMicrobus.Core.Services.Common
     {
         private readonly UserManager<ApplicationUser> _userManager;
         private readonly IPasswordHasher<ApplicationUser> _passwordHasher;
+        private readonly TimeProvider _timeProvider;
         private const string OtpLoginProvider = "OTP";
         private const string OtpTokenName = "AuthOTP";
         private const int OtpBaseCooldownSeconds = 60;
@@ -16,26 +17,29 @@ namespace SmartMicrobus.Core.Services.Common
 
         public OtpService(
             UserManager<ApplicationUser> userManager,
-            IPasswordHasher<ApplicationUser> passwordHasher)
+            IPasswordHasher<ApplicationUser> passwordHasher,
+            TimeProvider? timeProvider = null)
         {
             _userManager = userManager;
             _passwordHasher = passwordHasher;
+            _timeProvider = timeProvider ?? TimeProvider.System;
         }
 
         public async Task<string> GenerateOtpAsync(ApplicationUser user)
         {
+            var now = _timeProvider.GetUtcNow();
             var existing = await _userManager
                 .GetAuthenticationTokenAsync(user, OtpLoginProvider, OtpTokenName);
 
             var parsed = TryParseStoredOtp(existing,out _,out var expiryExisting,out var sentExisting,out var resendCountExisting);
 
-            if (parsed && DateTimeOffset.UtcNow <= expiryExisting)
+            if (parsed && now <= expiryExisting)
             {
                 var cooldownSeconds =
                     OtpBaseCooldownSeconds * Math.Pow(2, resendCountExisting);
 
                 var secondsSinceSent =
-                    (DateTimeOffset.UtcNow - sentExisting).TotalSeconds;
+                    (now - sentExisting).TotalSeconds;
 
                 if (secondsSinceSent < cooldownSeconds)
                 {
@@ -52,8 +56,8 @@ namespace SmartMicrobus.Core.Services.Common
 
             var hash = _passwordHasher.HashPassword(user, otp);
 
-            var expiry = DateTimeOffset.UtcNow.AddMinutes(5);
-            var sentTime = DateTimeOffset.UtcNow;
+            var expiry = now.AddMinutes(5);
+            var sentTime = now;
 
             var newCount = parsed ? resendCountExisting + 1 : 0;
 
@@ -78,7 +82,7 @@ namespace SmartMicrobus.Core.Services.Common
             if (!TryParseStoredOtp(stored,out var storedHash,out var expiry,out _, out _))
                 return false;
 
-            if (DateTimeOffset.UtcNow > expiry)
+            if (_timeProvider.GetUtcNow() > expiry)
                 return false;
 
             var result = _passwordHasher.VerifyHashedPassword(user, storedHash,enteredOtp);

@@ -22,12 +22,7 @@ namespace SmartMicrobus.API.Controllers
         public async Task<IActionResult> RegisterDriver([FromBody] RegisterDriverDTO registerDriverDTO)
         {
             var response = await _authService.RegisterDriverAsync(registerDriverDTO);
-
-            if (!response.Success)
-            {
-                return BadRequest(response);
-            }
-            return Ok(response);
+            return StatusCode(response.StatusCode, response);
         }
 
         [HttpPost("register-passanger")]

@@ -179,6 +179,7 @@ namespace SmartMicrobus.Core
             services.AddSingleton<IImageService, ImageService>();
             services.AddScoped<IJwtService, JwtService>();
             services.AddScoped<IAuthService, AuthService>();
+            services.AddScoped<AccountActivationService>();
             services.AddScoped<IOtpService, OtpService>();
             services.AddScoped<IDriverService, DriverService>();
             services.AddScoped<IStaffService, StaffService>();

@@ -23,6 +23,7 @@ namespace SmartMicrobus.Infrastructure.Repository
         public IFavoriteRouteRepository FavoriteRouteRepository { get; }
         public IStaffRepository StaffRepository { get; }
         public IUserRepository UserRepository { get; }
+        public IDriverActivationRepository DriverActivationRepository { get; }
 
         public UnitOfWork(ApplicationDbContext context)
         {
@@ -42,6 +43,7 @@ namespace SmartMicrobus.Infrastructure.Repository
             FavoriteRouteRepository = new FavoriteRouteRepository(_context); 
             StaffRepository = new StaffRepository(_context);
             UserRepository = new UserRepository(_context);
+            DriverActivationRepository = new DriverActivationRepository(_context);
         }
 
         public async Task<int> CompleteAsync()
