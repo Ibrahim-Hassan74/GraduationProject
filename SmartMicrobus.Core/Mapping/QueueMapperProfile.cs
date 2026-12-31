@@ -36,6 +36,9 @@ namespace SmartMicrobus.Core.Mapping
 
 
             CreateMap<QueueItem, QueueDashboardDTO>()
+                // DriverService queries these counts for the whole queue.
+                .ForMember(dest => dest.DriversBefore, opt => opt.Ignore())
+                .ForMember(dest => dest.TotalDrivers, opt => opt.Ignore())
                 .ForMember(dest => dest.QueueId,
                     opt => opt.MapFrom(src => src.QueueId))
 

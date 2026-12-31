@@ -8,16 +8,46 @@ using SmartMicrobus.API.StartupExtensions;
 using SmartMicrobus.Core;
 using SmartMicrobus.Infrastructure;
 
-var builder = WebApplication.CreateBuilder(args);
+if (DatabaseProvisioner.HasProvisionFlag(args))
+{
+    if (args.Length != 1)
+    {
+        Console.Error.WriteLine("Run --provision-database separately from other commands.");
+        return 1;
+    }
+    return await DatabaseProvisioner.RunFromEnvironmentAsync();
+}
 
-var configPath = Path.Combine(builder.Environment.ContentRootPath, "Configurations");
-builder.Configuration
-    .AddJsonFile(Path.Combine(configPath, "appsettings.json"), optional: false, reloadOnChange: true)
-    .AddJsonFile(Path.Combine(configPath, $"appsettings.{builder.Environment.EnvironmentName}.json"), optional: true);
+var validateConfigOnly = StartupConfiguration.ExtractValidateConfigFlag(args, out var builderArgs);
+
+WebApplicationBuilder builder;
+try
+{
+    builder = WebApplication.CreateBuilder(builderArgs);
+    StartupConfiguration.AddApplicationConfiguration(builder);
+}
+catch (Exception error) when (error is InvalidDataException or FormatException)
+{
+    Console.Error.WriteLine("Invalid startup configuration. Check JSON files and command-line arguments.");
+    return 1;
+}
+
+var invalidFields = StartupConfiguration.Validate(builder.Configuration);
+if (invalidFields.Count > 0)
+{
+    Console.Error.WriteLine("Invalid or missing startup configuration fields: " + string.Join(", ", invalidFields));
+    return 1;
+}
+
+if (validateConfigOnly)
+{
+    Console.WriteLine("Startup configuration validation succeeded.");
+    return 0;
+}
 
 builder.Services.ConfigureServices(builder.Configuration);
 
-builder.Services.ConfigureInfrastructure(builder.Configuration);
+builder.Services.ConfigureInfrastructure();
 
 builder.Services.ConfigureCore(builder.Configuration);
 
@@ -84,3 +114,4 @@ app.MapHub<LocationTrackingHub>("/hubs/location-tracking");
 app.MapHub<RouteTrackingHub>("/hubs/route-tracking");
 
 app.Run();
+return 0;
