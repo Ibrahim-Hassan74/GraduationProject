@@ -183,6 +183,7 @@ public sealed partial class TripTests
         const string t6 = "20261229180942_TripSpecificDeadlines";
         await s.Read(async db =>
         {
+            await TransitScenario.ClearFixtureOwners(db);
             await db.Database.MigrateAsync(t6);
             await db.Database.MigrateAsync();
             return 0;

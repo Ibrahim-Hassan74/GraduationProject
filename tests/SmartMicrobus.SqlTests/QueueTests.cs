@@ -25,6 +25,7 @@ public sealed class QueueTests(SqlServerFixture server)
         Assert.True((await s.Enter(buses[1])).Success);
         await s.Read(async db =>
         {
+            await ClearFixtureOwners(db);
             await db.Database.MigrateAsync(Wave1);
             await db.Database.ExecuteSqlRawAsync("UPDATE dbo.QueueItems SET Position=1");
             var error = await Assert.ThrowsAsync<SqlException>(() => db.Database.MigrateAsync());
@@ -33,6 +34,9 @@ public sealed class QueueTests(SqlServerFixture server)
             await db.Database.ExecuteSqlInterpolatedAsync(
                 $"UPDATE dbo.QueueItems SET Position=8 WHERE MicrobusId={buses[1].Id}");
             await db.Database.MigrateAsync();
+            // Restore the known fixture mapping independently of route direction.
+            await db.Microbuses.ExecuteUpdateAsync(set => set.SetProperty(b => b.StationId, s.Origin));
+            await db.Drivers.ExecuteUpdateAsync(set => set.SetProperty(d => d.StationId, s.Origin));
             return 0;
         });
         // Re-applying RevocableSessions invalidates every pre-upgrade staff principal.

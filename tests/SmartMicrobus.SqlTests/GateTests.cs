@@ -18,7 +18,7 @@ using static System.Net.HttpStatusCode;
 namespace SmartMicrobus.SqlTests;
 
 [Collection(nameof(SqlServerFixture))]
-public sealed class GateTests : IAsyncLifetime
+public sealed partial class GateTests : IAsyncLifetime
 {
     private readonly QueueLockInterceptor _interceptor = new();
     private readonly AuthHost _host;

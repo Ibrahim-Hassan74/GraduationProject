@@ -18,7 +18,12 @@ using StaffEntity = SmartMicrobus.Core.Domain.Entities.Staff;
 
 namespace SmartMicrobus.Core.Services.Manager
 {
-    public class ManagerService(IUnitOfWork unitOfWork, IQrTokenService qrService, UserManager<ApplicationUser> userManager, IMapper mapper) : IManagerService
+    public class ManagerService(
+        IUnitOfWork unitOfWork,
+        IQrTokenService qrService,
+        UserManager<ApplicationUser> userManager,
+        IMapper mapper,
+        TimeProvider timeProvider) : IManagerService
     {
         private sealed class DriverCreationAbortedException(ApiResponse response) : Exception
         {
@@ -212,6 +217,7 @@ namespace SmartMicrobus.Core.Services.Manager
                 await unitOfWork.ExecuteInTransactionAsync(async () =>
                 {
                     unitOfWork.ClearTracker();
+                    failureResponse = null;
 
                     // Match gate scans, which lock the vehicle before its outbound route.
                     var microbus = await unitOfWork.MicrobusRepository.LockByIdAsync(microbusId);
@@ -220,6 +226,8 @@ namespace SmartMicrobus.Core.Services.Manager
                         failureResponse = ApiResponseFactory.NotFound("Microbus not found");
                         return;
                     }
+
+                    var revokeQr = false;
 
                     if (updateRequest.RouteId.HasValue)
                     {
@@ -236,14 +244,39 @@ namespace SmartMicrobus.Core.Services.Manager
                             return;
                         }
 
-                        microbus.RouteId = targetRoute.Id;
+                        if (targetRoute.Id != microbus.RouteId)
+                        {
+                            if (await unitOfWork.QueueItemRepository.ExistsActiveByMicrobusIdAsync(microbus.Id) ||
+                                await unitOfWork.TripRepository.ExistsStartedForDriverOrMicrobusAsync(microbus.DriverId ?? Guid.Empty, microbus.Id))
+                            {
+                                failureResponse = ApiResponseFactory.Conflict("Cannot change route while microbus is in an active queue or on a started trip.");
+                                return;
+                            }
+
+                            microbus.RouteId = targetRoute.Id;
+                            revokeQr = true;
+                        }
                     }
 
-                    if (trimmedPlate != null) microbus.PlateNumber = trimmedPlate;
+                    if (trimmedPlate != null && !string.Equals(microbus.PlateNumber, trimmedPlate, StringComparison.Ordinal))
+                    {
+                        microbus.PlateNumber = trimmedPlate;
+                        revokeQr = true;
+                    }
+
                     if (updateRequest.PassengerCount.HasValue) microbus.PassengerCount = updateRequest.PassengerCount.Value;
                     if (updateRequest.Model != null) microbus.Model = updateRequest.Model;
                     if (updateRequest.Color != null) microbus.Color = updateRequest.Color;
-                    if (updateRequest.IsActive.HasValue) microbus.IsActive = updateRequest.IsActive.Value;
+
+                    if (updateRequest.IsActive.HasValue)
+                    {
+                        // An inactive legacy vehicle can still carry a pre-upgrade code.
+                        revokeQr |= !microbus.IsActive || !updateRequest.IsActive.Value;
+                        microbus.IsActive = updateRequest.IsActive.Value;
+                    }
+
+                    if (revokeQr)
+                        microbus.QrCode = null;
                 });
             }
             catch (Exception ex) when (unitOfWork.IsUniqueConstraintViolation(ex))
@@ -276,6 +309,7 @@ namespace SmartMicrobus.Core.Services.Manager
                 await unitOfWork.ExecuteInTransactionAsync(async () =>
                 {
                     unitOfWork.ClearTracker();
+                    failureResponse = null;
 
                     var microbus = await unitOfWork.MicrobusRepository.LockByIdAsync(microbusId);
                     if (microbus is null || microbus.StationId != stationId)
@@ -285,6 +319,7 @@ namespace SmartMicrobus.Core.Services.Manager
                     }
 
                     microbus.IsActive = false;
+                    microbus.QrCode = null;
                 });
             }
             catch (DbUpdateConcurrencyException)
@@ -309,6 +344,8 @@ namespace SmartMicrobus.Core.Services.Manager
             if (driverAssignRequest.DriverId == Guid.Empty || driverAssignRequest.MicrobusId == Guid.Empty)
                 return ApiResponseFactory.NotFound("driver or microbus not found");
 
+            var newDriverId = driverAssignRequest.DriverId;
+            var expectedPreviousDriverId = driverAssignRequest.ExpectedPreviousDriverId;
             ApiResponse? failureResponse = null;
             string? qrCode = null;
 
@@ -317,8 +354,17 @@ namespace SmartMicrobus.Core.Services.Manager
                 await unitOfWork.ExecuteInTransactionAsync(async () =>
                 {
                     unitOfWork.ClearTracker();
+                    failureResponse = null;
+                    qrCode = null;
 
-                    var driver = await unitOfWork.DriverRepository.LockByIdAsync(driverAssignRequest.DriverId);
+                    // Lock both drivers in stable order before the bus, including concurrent swaps.
+                    Driver? previousDriver = null;
+                    if (expectedPreviousDriverId is Guid lower && lower.CompareTo(newDriverId) < 0)
+                        previousDriver = await unitOfWork.DriverRepository.LockByIdAsync(lower);
+                    var driver = await unitOfWork.DriverRepository.LockByIdAsync(newDriverId);
+                    if (expectedPreviousDriverId is Guid higher && higher.CompareTo(newDriverId) > 0)
+                        previousDriver = await unitOfWork.DriverRepository.LockByIdAsync(higher);
+
                     var microbus = await unitOfWork.MicrobusRepository.LockByIdAsync(driverAssignRequest.MicrobusId);
 
                     if (driver is null || driver.StationId != stationId ||
@@ -328,15 +374,52 @@ namespace SmartMicrobus.Core.Services.Manager
                         return;
                     }
 
+                    if (expectedPreviousDriverId.HasValue && microbus.DriverId != expectedPreviousDriverId)
+                    {
+                        failureResponse = ApiResponseFactory.Conflict("Microbus driver assignment has changed.");
+                        return;
+                    }
+
+                    var replacing = microbus.DriverId.HasValue && microbus.DriverId != driver.Id;
+                    if (replacing && !expectedPreviousDriverId.HasValue)
+                    {
+                        failureResponse = ApiResponseFactory.BadRequest("this microbus is already assigned to another driver");
+                        return;
+                    }
+                    if (replacing && previousDriver?.StationId != stationId)
+                    {
+                        failureResponse = ApiResponseFactory.NotFound("driver or microbus not found");
+                        return;
+                    }
+
+                    if (!microbus.IsActive)
+                    {
+                        failureResponse = ApiResponseFactory.BadRequest("Cannot assign a driver to an inactive microbus.");
+                        return;
+                    }
+
+                    var now = timeProvider.GetUtcNow();
+                    if (driver.ApplicationUser is null ||
+                        driver.ApplicationUser.IsDeleted ||
+                        driver.ApplicationUser.LockoutEnd > now)
+                    {
+                        failureResponse = ApiResponseFactory.BadRequest("Driver account is not eligible for assignment.");
+                        return;
+                    }
+
                     if (await unitOfWork.MicrobusRepository.IsDriverAssignedToOtherMicrobusAsync(driver.Id, microbus.Id))
                     {
                         failureResponse = ApiResponseFactory.BadRequest("this driver is already assigned to another microbus");
                         return;
                     }
 
-                    if (microbus.DriverId != null && microbus.DriverId != driver.Id)
+                    // Reissuing the same pair must remain possible at the gate.
+                    if (microbus.DriverId != driver.Id &&
+                        (await unitOfWork.QueueItemRepository.ExistsActiveByMicrobusIdAsync(microbus.Id) ||
+                         await unitOfWork.QueueItemRepository.ExistsActiveByDriverIdAsync(driver.Id) ||
+                         await unitOfWork.TripRepository.ExistsStartedForDriverOrMicrobusAsync(driver.Id, microbus.Id)))
                     {
-                        failureResponse = ApiResponseFactory.BadRequest("this microbus is already assigned to another driver");
+                        failureResponse = ApiResponseFactory.Conflict("Cannot change driver while queued or on a started trip.");
                         return;
                     }
 
@@ -345,10 +428,9 @@ namespace SmartMicrobus.Core.Services.Manager
                         MicrobusId = microbus.Id,
                         DriverId = driver.Id,
                         RouteId = microbus.RouteId,
-                        DriverName = driver.ApplicationUser?.DisplayName ?? string.Empty,
+                        DriverName = driver.ApplicationUser.DisplayName ?? string.Empty,
                         PlateNumber = microbus.PlateNumber,
-                        IssuedAt = DateTime.UtcNow,
-                        ExpiresAt = DateTime.UtcNow.AddYears(1)
+                        ExpiresAt = now.UtcDateTime.AddYears(1)
                     };
 
                     qrCode = qrService.GenerateToken(qrPayload);
@@ -360,6 +442,7 @@ namespace SmartMicrobus.Core.Services.Manager
                     }
 
                     microbus.DriverId = driver.Id;
+                    microbus.Driver = driver;
                     microbus.QrCode = qrCode;
                 });
             }
