@@ -6,5 +6,6 @@ namespace SmartMicrobus.Core.DTO.Driver
     {
         public Guid DriverId { get; set; }
         public Guid MicrobusId { get; set; }
+        public Guid? ExpectedPreviousDriverId { get; set; }
     }
 }

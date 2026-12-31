@@ -650,7 +650,18 @@ Before upgrading a supported database, pause writers and old workers, verify a r
 
 ### AES-GCM Encrypted QR Tokens
 
-Each driver's QR code is an AES-GCM encrypted payload containing `{DriverId, MicrobusId, RouteId, Expiration}`. Staff scan it → decrypt → validate → create trip, all in one atomic operation with 4 SignalR broadcasts.
+Gate scans accept the existing AES-GCM format. The presented code must match the vehicle's current stored code exactly and remain unexpired. The driver must have a confirmed, eligible driver account. The vehicle must be active and assigned to that driver, with matching verified station ownership. The encoded route identifies the assigned line. At the other endpoint, the gate uses the reverse route's ID, fare and distance. A missing return route leaves the trip and queue unchanged.
+
+The owning manager issues and distributes replacement codes through `POST /api/v1/Manager/assign-driver-microbus`. The response contains the new code in `data`. Keep it out of logs. Each successful issuance immediately invalidates the previous code.
+
+| Manager action | Result |
+| --- | --- |
+| Send the same `microbusId` and `driverId` | Replace the code without changing the assignment. Distribute the new code before the next scan. |
+| Change drivers | Send the new `driverId` and set `expectedPreviousDriverId` to the current driver. Both drivers must belong to the vehicle's station. A stale assignment cannot overwrite a newer one. |
+| Change the route or plate | The old code is revoked. Request and distribute a new code using the same assignment. |
+| Deactivate or soft-delete the bus | The code is revoked. Reactivation requires a new code. |
+
+Finish the trip or clear the active queue entry before changing the driver or route. A manager may assign a driver before activation, but the QR cannot be used until the driver confirms the account.
 
 ### OSRM-Powered ETA with Return Trip Caching
 

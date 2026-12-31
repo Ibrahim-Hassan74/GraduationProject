@@ -50,6 +50,8 @@ UNION ALL SELECT 'DriverReport', Id FROM dbo.DriverReports WHERE StationId IS NU
 
 Use verified ownership records for drivers and vehicles. For a historical report, verify which station was responsible when the passenger submitted it. Neither route direction nor a current driver assignment establishes that history. Leave unresolved owners unset. Transfers must preserve the station recorded on existing reports and trips. Rollback stops if it would discard any assigned station. Recover from a verified backup in that case.
 
+Before reopening gates, verify each active vehicle's assigned driver, common station ownership, confirmed driver account and current QR. Unmapped pairs cannot scan. A manager must [issue and distribute a replacement](README.md#aes-gcm-encrypted-qr-tokens) if the stored code is missing, expired or no longer matches the assignment, route or plate. Check both directions with their own fares.
+
 ### Local verification
 
 Run these commands from the repository root with the .NET 10 SDK and PowerShell 7.3 or later. The tests use temporary files and require no SQL Server or service credentials.

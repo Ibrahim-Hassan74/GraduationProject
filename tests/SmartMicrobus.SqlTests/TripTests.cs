@@ -85,6 +85,7 @@ public sealed partial class TripTests(SqlServerFixture server)
         const string previous = "20261229123303_DirectedQueuesAndActiveMembership";
         await s.Read(async db =>
         {
+            await TransitScenario.ClearFixtureOwners(db);
             await db.Database.MigrateAsync(previous);
             await db.Database.ExecuteSqlInterpolatedAsync($"""
                 INSERT dbo.Trips (Id, DriverId, MicrobusId, StationId, RouteId, StartedAt,

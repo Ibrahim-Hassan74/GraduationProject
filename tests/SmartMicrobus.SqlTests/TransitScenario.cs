@@ -98,7 +98,8 @@ internal sealed class TransitScenario : IAsyncDisposable
         return await Read(async db =>
         {
             var role = new ApplicationRole { Id = Guid.NewGuid(), Name = "Staff", NormalizedName = "STAFF" };
-            db.Roles.Add(role);
+            var driverRole = new ApplicationRole { Id = Guid.NewGuid(), Name = "Driver", NormalizedName = "DRIVER" };
+            db.Roles.AddRange(role, driverRole);
             var staff = new[] { Origin, Destination }.Select(stationId => new Staff
             {
                 Id = Guid.NewGuid(), StationId = stationId,
@@ -114,14 +115,19 @@ internal sealed class TransitScenario : IAsyncDisposable
                 return new Microbus
                 {
                     Id = Guid.NewGuid(), PlateNumber = $"B{i}", RouteId = route.Id, PassengerCount = 12,
-                    Color = "Blue", Model = "Test bus",
+                    Color = "Blue", Model = "Test bus", StationId = Origin,
                     DriverId = id, Driver = new Driver
                     {
-                        Id = id, LicenseNumber = $"L{i}",
-                        ApplicationUser = new ApplicationUser { Id = id, DisplayName = $"Driver {i}" }
+                        Id = id, LicenseNumber = $"L{i}", StationId = Origin,
+                        ApplicationUser = new ApplicationUser { Id = id, DisplayName = $"Driver {i}", PhoneNumberConfirmed = true }
                     }
                 };
             }).ToArray();
+            foreach (var bus in buses)
+            {
+                db.UserRoles.Add(new IdentityUserRole<Guid> { UserId = bus.DriverId!.Value, RoleId = driverRole.Id });
+                bus.QrCode = Issue(bus, bus.DriverId.Value);
+            }
             db.Microbuses.AddRange(buses);
             await db.SaveChangesAsync();
             await LoadGateStaffAsync(db);
@@ -149,21 +155,29 @@ internal sealed class TransitScenario : IAsyncDisposable
         }
     }
 
-    public string Token(Microbus bus, Guid? driver = null)
+    // Only synthetic owners may be cleared for down-migration tests.
+    public static async Task ClearFixtureOwners(ApplicationDbContext db)
+    {
+        await db.Microbuses.ExecuteUpdateAsync(set => set.SetProperty(b => b.StationId, (Guid?)null));
+        await db.Drivers.ExecuteUpdateAsync(set => set.SetProperty(d => d.StationId, (Guid?)null));
+    }
+
+    private string Issue(Microbus bus, Guid driver)
     {
         using var scope = _services.CreateScope();
         return scope.ServiceProvider.GetRequiredService<IQrTokenService>().GenerateToken(new MicrobusQrPayload
         {
-            MicrobusId = bus.Id, DriverId = driver ?? bus.DriverId!.Value, RouteId = bus.RouteId,
-            PlateNumber = bus.PlateNumber, DriverName = "Fixture", ExpiresAt = DateTime.UtcNow.AddHours(1)
+            MicrobusId = bus.Id, DriverId = driver, RouteId = bus.RouteId,
+            PlateNumber = bus.PlateNumber, DriverName = "Fixture", ExpiresAt = Clock.GetUtcNow().UtcDateTime.AddYears(1)
         });
     }
 
     public Task<ApiResponse> Enter(Microbus bus, Guid? station = null, Guid? driver = null) =>
-        Run<IStaffService, ApiResponse>(s => s.CheckInAtGateAsync(Token(bus, driver), _gateStaff[station ?? Origin]));
+        Run<IStaffService, ApiResponse>(s => s.CheckInAtGateAsync(
+            driver.HasValue ? Issue(bus, driver.Value) : bus.QrCode!, _gateStaff[station ?? Origin]));
 
     public Task<ApiResponse> Depart(Microbus bus, Guid? station = null) =>
-        Run<IStaffService, ApiResponse>(s => s.CheckOutAtGateAsync(Token(bus), _gateStaff[station ?? Origin]));
+        Run<IStaffService, ApiResponse>(s => s.CheckOutAtGateAsync(bus.QrCode!, _gateStaff[station ?? Origin]));
 
     public static async Task<T[]> Race<T>(params Func<Task<T>>[] actions)
     {
