@@ -40,8 +40,12 @@ namespace SmartMicrobus.Core.Mapping
                 opt => opt.MapFrom(src => src.Route.Price));
 
 
-            CreateMap<RouteAddRequest, Route>();
-            CreateMap<RouteUpdateRequest, Route>();
+            // RoutesService supplies the station names on creation. Updates keep the endpoints.
+            MapRouteRequest<RouteAddRequest>()
+                .ForMember(dest => dest.ToAr, opt => opt.Ignore())
+                .ForMember(dest => dest.ToEn, opt => opt.Ignore());
+            MapRouteRequest<RouteUpdateRequest>()
+                .ForMember(dest => dest.ToStationId, opt => opt.Ignore());
             CreateMap<Route, RouteResponse>();
 
             CreateMap<Route, RouteDetails>()
@@ -60,5 +64,18 @@ namespace SmartMicrobus.Core.Mapping
 
 
         }
+
+        private IMappingExpression<TRequest, Route> MapRouteRequest<TRequest>() =>
+            CreateMap<TRequest, Route>()
+                .ForMember(dest => dest.Id, opt => opt.Ignore())
+                .ForMember(dest => dest.FromAr, opt => opt.Ignore())
+                .ForMember(dest => dest.FromEn, opt => opt.Ignore())
+                .ForMember(dest => dest.FromStationId, opt => opt.Ignore())
+                .ForMember(dest => dest.FromStation, opt => opt.Ignore())
+                .ForMember(dest => dest.ToStation, opt => opt.Ignore())
+                .ForMember(dest => dest.Trips, opt => opt.Ignore())
+                .ForMember(dest => dest.Microbuses, opt => opt.Ignore())
+                .ForMember(dest => dest.Queues, opt => opt.Ignore())
+                .ForMember(dest => dest.FavoriteRoutes, opt => opt.Ignore());
     }
 }

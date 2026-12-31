@@ -41,7 +41,14 @@ namespace SmartMicrobus.Core
     {
         public static IServiceCollection ConfigureCore(this IServiceCollection services, IConfiguration configuration)
         {
-            services.AddAutoMapper(AppDomain.CurrentDomain.GetAssemblies());
+            services.AddAutoMapper(cfg =>
+            {
+                var licenseKey = configuration["AutoMapper:LicenseKey"];
+                if (!string.IsNullOrWhiteSpace(licenseKey))
+                {
+                    cfg.LicenseKey = licenseKey;
+                }
+            }, typeof(CoreServiceRegistration).Assembly);
 
             services.AddAuthentication(options =>
             {

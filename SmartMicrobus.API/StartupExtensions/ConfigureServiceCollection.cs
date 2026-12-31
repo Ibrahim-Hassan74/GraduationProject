@@ -1,6 +1,7 @@
 using Asp.Versioning;
 using Hangfire;
 using Hangfire.Console;
+using Hangfire.SqlServer;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.AspNetCore.Localization;
@@ -231,9 +232,17 @@ namespace SmartMicrobus.API.StartupExtensions
 
             services.AddHttpClient();
 
+            var prepareHangfireSchema = !bool.TryParse(
+                configuration["Hangfire:PrepareSchemaIfNecessary"],
+                out var parsedPrepareSchema) || parsedPrepareSchema;
+
             services.AddHangfire(x =>
                 x.UseSqlServerStorage(
-                    configuration.GetConnectionString("DefaultConnection")
+                    configuration.GetConnectionString("DefaultConnection"),
+                    new SqlServerStorageOptions
+                    {
+                        PrepareSchemaIfNecessary = prepareHangfireSchema
+                    }
                 )
                 .UseConsole());
 
