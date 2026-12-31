@@ -89,6 +89,7 @@ namespace SmartMicrobus.Infrastructure.Data
         }
 
         public virtual DbSet<Driver> Drivers { get; set; }
+        public virtual DbSet<DriverActivation> DriverActivations { get; set; }
         public virtual DbSet<Passenger> Passangers { get; set; }
         public virtual DbSet<Photo> Photos { get; set; }
 

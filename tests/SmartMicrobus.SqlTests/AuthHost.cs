@@ -10,12 +10,14 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using SmartMicrobus.API.Controllers;
 using SmartMicrobus.API.Hubs;
+using SmartMicrobus.API.Middleware;
 using SmartMicrobus.API.StartupExtensions;
 using SmartMicrobus.Core;
 using SmartMicrobus.Core.Domain.Entities;
 using SmartMicrobus.Core.Domain.IdentityEntities;
 using SmartMicrobus.Core.DTO.Common;
 using SmartMicrobus.Core.Enums;
+using SmartMicrobus.Core.ServiceContracts.Common;
 using SmartMicrobus.Infrastructure;
 using SmartMicrobus.Infrastructure.Data;
 using System.Net;
@@ -35,7 +37,7 @@ internal sealed class AuthHost : IAsyncDisposable
     public HttpClient Client { get; } = new();
     public ScenarioClock Clock { get; } = new();
 
-    public AuthHost(SqlServerFixture server, IInterceptor? interceptor = null)
+    public AuthHost(SqlServerFixture server, IInterceptor? interceptor = null, ICustomWhatsAppService? messages = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
@@ -67,8 +69,12 @@ internal sealed class AuthHost : IAsyncDisposable
         builder.Services.ConfigureInfrastructure();
         builder.Services.AddSingleton<TimeProvider>(Clock);
         builder.Services.ConfigureCore(builder.Configuration);
+        if (messages != null)
+            builder.Services.AddSingleton(messages);
         builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
         _app = builder.Build();
+        _app.UseExceptionHandlingMiddleware();
+        _app.UseRequestLocalization();
         _app.UseAuthentication();
         _app.UseAuthorization();
         _app.MapControllers();

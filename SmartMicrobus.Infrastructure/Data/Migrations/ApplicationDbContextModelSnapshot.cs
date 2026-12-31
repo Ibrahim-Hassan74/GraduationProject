@@ -141,6 +141,63 @@ namespace SmartMicrobus.Infrastructure.Data.Migrations
                     b.ToTable("Drivers");
                 });
 
+            modelBuilder.Entity("SmartMicrobus.Core.Domain.Entities.DriverActivation", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("AttemptId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("AuthVersion")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("CooldownUntil")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset?>("DeliveredAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<int>("DeliveryStatus")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<int>("FailedAttempts")
+                        .HasColumnType("int");
+
+                    b.Property<string>("LicenseNumber")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<string>("OtpVerifierHash")
+                        .IsRequired()
+                        .HasMaxLength(1024)
+                        .HasColumnType("nvarchar(1024)");
+
+                    b.Property<string>("PendingPasswordHash")
+                        .IsRequired()
+                        .HasMaxLength(1024)
+                        .HasColumnType("nvarchar(1024)");
+
+                    b.Property<string>("PhoneNumber")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.HasKey("UserId");
+
+                    b.HasIndex("AttemptId")
+                        .IsUnique();
+
+                    b.ToTable("DriverActivations", (string)null);
+                });
+
             modelBuilder.Entity("SmartMicrobus.Core.Domain.Entities.DriverReport", b =>
                 {
                     b.Property<Guid>("Id")
@@ -817,6 +874,17 @@ namespace SmartMicrobus.Infrastructure.Data.Migrations
                     b.HasOne("SmartMicrobus.Core.Domain.IdentityEntities.ApplicationUser", "ApplicationUser")
                         .WithOne()
                         .HasForeignKey("SmartMicrobus.Core.Domain.Entities.Driver", "Id")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("ApplicationUser");
+                });
+
+            modelBuilder.Entity("SmartMicrobus.Core.Domain.Entities.DriverActivation", b =>
+                {
+                    b.HasOne("SmartMicrobus.Core.Domain.IdentityEntities.ApplicationUser", "ApplicationUser")
+                        .WithOne()
+                        .HasForeignKey("SmartMicrobus.Core.Domain.Entities.DriverActivation", "UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 

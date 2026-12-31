@@ -17,6 +17,7 @@
         IReportReasonRepository ReportReasonRepository { get; }
         IStaffRepository StaffRepository { get; }
         IUserRepository UserRepository { get; }
+        IDriverActivationRepository DriverActivationRepository { get; }
 
         Task<int> CompleteAsync();
 

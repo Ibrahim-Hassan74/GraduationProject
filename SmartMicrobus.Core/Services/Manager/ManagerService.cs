@@ -20,34 +20,88 @@ namespace SmartMicrobus.Core.Services.Manager
 {
     public class ManagerService(IUnitOfWork unitOfWork, IQrTokenService qrService, UserManager<ApplicationUser> userManager, IMapper mapper) : IManagerService
     {
+        private sealed class DriverCreationAbortedException(ApiResponse response) : Exception
+        {
+            public ApiResponse Response { get; } = response;
+        }
+
         public async Task<ApiResponse> AddDriverAsync(DriverAddRequest driverAddRequest)
         {
-            ApplicationUser user = new()
+            if (driverAddRequest is null)
+                return ApiResponseFactory.BadRequest("driver data cannot be empty");
+
+            var displayName = driverAddRequest.DriverName?.Trim();
+            if (string.IsNullOrWhiteSpace(displayName))
+                return ApiResponseFactory.BadRequest("Driver name is required.");
+
+            var licenseNumber = driverAddRequest.LicenseNumber?.Trim();
+            if (string.IsNullOrWhiteSpace(licenseNumber) ||
+                licenseNumber.Length > 50 ||
+                licenseNumber.Any(char.IsControl))
             {
-                Id = Guid.NewGuid(),
-                DisplayName = driverAddRequest.DriverName,
-                UserName = driverAddRequest.PhoneNumber,
-                PhoneNumber = driverAddRequest.PhoneNumber,
-            };
+                return ApiResponseFactory.BadRequest("License number must be between 1 and 50 characters.");
+            }
 
-            var result = await userManager.CreateAsync(user);
-            if (!result.Succeeded)
-                return ApiResponseFactory.BadRequest("this user can't register for now");
+            var normalizedPhone = EgyptianPhoneAttribute.NormalizePhone(driverAddRequest.PhoneNumber);
+            if (normalizedPhone is null)
+                return ApiResponseFactory.BadRequest("Invalid Egyptian phone number format.");
 
-            var driver = new Driver
+            var createdDriverId = Guid.Empty;
+            try
             {
-                Id = user.Id,
-                LicenseNumber = driverAddRequest.LicenseNumber
-            };
+                await unitOfWork.ExecuteInTransactionAsync(async () =>
+                {
+                    var hasConflict = await unitOfWork.DriverActivationRepository.HasPhoneOrUserNameConflictAsync(normalizedPhone);
 
-            var driverResponse = await unitOfWork.DriverRepository.AddAsync(driver);
+                    if (hasConflict)
+                    {
+                        throw new DriverCreationAbortedException(
+                            ApiResponseFactory.BadRequest("A user with this phone number already exists."));
+                    }
 
-            if (driverResponse == null)
-                return ApiResponseFactory.BadRequest("this user can't register for now");
+                    ApplicationUser user = new()
+                    {
+                        Id = Guid.NewGuid(),
+                        DisplayName = displayName,
+                        UserName = normalizedPhone,
+                        PhoneNumber = normalizedPhone,
+                        PhoneNumberConfirmed = false,
+                        IsDeleted = false
+                    };
 
-            await unitOfWork.CompleteAsync();
+                    var result = await userManager.CreateAsync(user);
+                    if (!result.Succeeded)
+                    {
+                        throw new DriverCreationAbortedException(
+                            ApiResponseFactory.BadRequest("this user can't register for now"));
+                    }
 
-            return ApiResponseFactory.Success("driver added successfully", driverResponse.Id);
+                    var driver = new Driver
+                    {
+                        Id = user.Id,
+                        LicenseNumber = licenseNumber
+                    };
+
+                    var driverResponse = await unitOfWork.DriverRepository.AddAsync(driver);
+                    if (driverResponse is null)
+                    {
+                        throw new DriverCreationAbortedException(
+                            ApiResponseFactory.BadRequest("this user can't register for now"));
+                    }
+
+                    createdDriverId = driverResponse.Id;
+                });
+            }
+            catch (DriverCreationAbortedException ex)
+            {
+                return ex.Response;
+            }
+            catch (Exception ex) when (unitOfWork.IsUniqueConstraintViolation(ex))
+            {
+                return ApiResponseFactory.BadRequest("A user with this phone number already exists.");
+            }
+
+            return ApiResponseFactory.Success("driver added successfully", createdDriverId);
         }
 
         public async Task<ApiResponse> AddMicrobusAsync(MicrobusAddRequest microbusAddRequest)

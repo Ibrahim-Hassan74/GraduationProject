@@ -103,7 +103,13 @@
   </data>
 
   <data name="RegisterDriver_Success" xml:space="preserve">
-    <value>Driver registered successfully.</value>
+    <value>Enter the code sent to your WhatsApp number to activate your driver account.</value>
+  </data>
+  <data name="DriverActivation_Message" xml:space="preserve">
+    <value>Use *{0}* to activate your Wasla driver account. Only enter this code if you chose the password yourself. Never share it.</value>
+  </data>
+  <data name="DriverActivation_Restart" xml:space="preserve">
+    <value>Please start driver registration again and choose a password to request a new code.</value>
   </data>
 
   <data name="OTP_Send_Failed" xml:space="preserve">

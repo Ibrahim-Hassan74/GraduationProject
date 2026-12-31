@@ -24,8 +24,11 @@ namespace SmartMicrobus.Core.Helper
             return ValidationResult.Success;
         }
 
-        private static string? NormalizePhone(string phone)
+        internal static string? NormalizePhone(string? phone)
         {
+            if (string.IsNullOrWhiteSpace(phone))
+                return null;
+
             var cleaned = Regex.Replace(phone, @"\D", "");
 
             if (string.IsNullOrEmpty(cleaned))

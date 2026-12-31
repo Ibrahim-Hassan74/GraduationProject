@@ -75,7 +75,7 @@ namespace SmartMicrobus.API.Controllers
             if (result is null)
                 return BadRequest("failed to add driver");
 
-            return Ok(result);
+            return ToActionResult(result);
         }
 
         [HttpPost]

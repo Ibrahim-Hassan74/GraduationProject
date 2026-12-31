@@ -27,7 +27,7 @@ namespace SmartMicrobus.Core.Services.Account
         private readonly IImageService _imageService;
         private readonly RoleManager<ApplicationRole> _roleManager;
 
-        private readonly IDriverRepository _driverRepository;
+        private readonly AccountActivationService _activation;
         private readonly IPassengerRepository _passangerRepository;
         private readonly IOtpService _otpService;
         private readonly IMapper _mapper;
@@ -49,6 +49,7 @@ namespace SmartMicrobus.Core.Services.Account
             IStringLocalizer<AuthService> localizer,
             ICustomWhatsAppService customWhatsAppService,
             IAuthSessionValidator authSessionValidator,
+            AccountActivationService activation,
             TimeProvider? timeProvider = null)
         {
             _userManager = userManager;
@@ -57,7 +58,7 @@ namespace SmartMicrobus.Core.Services.Account
             _whatsAppService = whatsAppService;
             _unitOfWork = unitOfWork;
             _imageService = imageService;
-            _driverRepository = _unitOfWork.DriverRepository;
+            _activation = activation;
             _passangerRepository = _unitOfWork.PassengerRepository;
             _otpService = otpService;
             _roleManager = roleManager;
@@ -69,75 +70,8 @@ namespace SmartMicrobus.Core.Services.Account
             _timeProvider = timeProvider ?? TimeProvider.System;
         }
 
-        // Parse stored token format:
-        // otp|expiryUnix[|sentUnix[|resendCount]]
-
-        public async Task<ApiResponse> RegisterDriverAsync(RegisterDriverDTO
-            dto)
-        {
-            if (dto is null)
-                return ApiResponseFactory.BadRequest("Driver registration data is required.");
-
-            var user = await _userManager.Users.SingleOrDefaultAsync(u => u.PhoneNumber == dto.PhoneNumber);
-            if (user == null)
-            {
-                return ApiResponseFactory.Failure(
-                    _localizer["RegisterDriver_Failed"],
-                    400
-                );
-            }
-
-            var PasswordResult = await _userManager.AddPasswordAsync(user, dto.Password);
-            if (!PasswordResult.Succeeded)
-                return ApiResponseFactory.BadRequest(PasswordResult.Errors.First().Description);
-
-            await EnsureRoleExistsAndAssignAsync(user, UserRole.Driver.ToString());
-
-            try
-            {
-                var otp = await _otpService.GenerateOtpAsync(user);
-                //var ok = await _whatsAppService.SendOTPAsync(
-                //    user.PhoneNumber!,
-                //    otp,
-                //    _configuration["WhatsAppTemplates:ConfirmAccount"]
-                //);
-
-                var ok = await _customWhatsAppService.SendMessageAsync(
-                    user.PhoneNumber!, _localizer["ConfirmAccount_Message", otp]
-                );
-
-                if (!ok)
-                {
-                    await _otpService.ClearOtpAsync(user);
-                    throw new Exception(_localizer["WhatsApp_Send_Failed"]);
-                }
-            }
-            catch (Exception ex)
-            {
-                if (ex.Message.StartsWith("OTP_COOLDOWN"))
-                {
-                    var seconds = ex.Message.Split(':')[1];
-
-                    return ApiResponseFactory.TooManyRequests(
-                        _localizer["OTP_Cooldown", seconds]
-                    );
-                }
-
-                return ApiResponseFactory.InternalServerError(
-                    _localizer["OTP_Send_Failed"]
-                );
-            }
-
-            var driver = new Driver
-            {
-                Id = user.Id,
-                LicenseNumber = dto.LicenseNumber
-            };
-
-            await _driverRepository.AddAsync(driver);
-            await _unitOfWork.CompleteAsync();
-            return ApiResponseFactory.Success("Driver registered successfully.");
-        }
+        public Task<ApiResponse> RegisterDriverAsync(RegisterDriverDTO dto) =>
+            _activation.RegisterDriverAsync(dto);
 
         public async Task<ApiResponse> RegisterPassengerAsync(RegisterPassengerDTO dto)
         {
@@ -364,53 +298,8 @@ namespace SmartMicrobus.Core.Services.Account
             );
         }
 
-        public async Task<ApiResponse> ConfirmAccountAsync(ConfirmAccountDTO dto)
-        {
-            if (dto is null)
-                return ApiResponseFactory.BadRequest(
-                    _localizer["ConfirmAccount_Data_Required"]
-                );
-
-            var validationResult = ValidationHelper.ModelValidation(dto);
-            if (!validationResult.Success)
-                return validationResult;
-
-            var user = await _userManager.Users
-                .SingleOrDefaultAsync(u => u.PhoneNumber == dto.PhoneNumber);
-
-            if (user is null)
-                return ApiResponseFactory.BadRequest(
-                    _localizer["VerifyOtp_Invalid_Data"]
-                );
-
-            if (user.PhoneNumberConfirmed)
-                return ApiResponseFactory.BadRequest(
-                    _localizer["ConfirmAccount_Already_Confirmed"]
-                );
-
-            var ok = await _otpService.VerifyOtpAsync(user, dto.Otp);
-
-            if (!ok)
-                return ApiResponseFactory.BadRequest(
-                    _localizer["ConfirmAccount_Invalid_Or_Expired_Otp"]
-                );
-
-            user.PhoneNumberConfirmed = true;
-
-            var updateResult = await _userManager.UpdateAsync(user);
-            if (!updateResult.Succeeded)
-            {
-                return ApiResponseFactory.Failure(
-                    _localizer["ConfirmAccount_Failed"],
-                    400,
-                    updateResult.Errors.Select(e => e.Description).ToArray()
-                );
-            }
-
-            return ApiResponseFactory.Success(
-                _localizer["ConfirmAccount_Success"]
-            );
-        }
+        public Task<ApiResponse> ConfirmAccountAsync(ConfirmAccountDTO dto) =>
+            _activation.ConfirmAsync(dto);
 
         public async Task<ApiResponse> ForgotPasswordAsync(ForgotPasswordDTO dto)
         {
@@ -616,63 +505,8 @@ namespace SmartMicrobus.Core.Services.Account
             return authResponse;
         }
 
-        public async Task<ApiResponse> ResendConfirmationAccountAsync(string phone)
-        {
-            if (string.IsNullOrWhiteSpace(phone))
-                return ApiResponseFactory.BadRequest(
-                    _localizer["ForgotPassword_Phone_Required"]
-                );
-
-            var user = await _userManager.Users
-                .SingleOrDefaultAsync(u => u.PhoneNumber == phone);
-
-            if (user is null || user.PhoneNumberConfirmed)
-            {
-                return ApiResponseFactory.Success(
-                    _localizer["ResendConfirmation_Success_Generic"]
-                );
-            }
-
-            try
-            {
-                var otp = await _otpService.GenerateOtpAsync(user);
-
-                //var result = await _whatsAppService.SendOTPAsync(
-                //    user.PhoneNumber!,
-                //    otp,
-                //    _configuration["WhatsAppTemplates:ConfirmAccount"]
-                //);
-
-                var result = await _customWhatsAppService.SendMessageAsync(
-                    user.PhoneNumber!, _localizer["ConfirmAccount_Message", otp]
-                );
-
-                if (!result)
-                {
-                    await _otpService.ClearOtpAsync(user);
-                    throw new Exception(_localizer["WhatsApp_Send_Failed"]);
-                }
-            }
-            catch (Exception ex)
-            {
-                if (ex.Message.StartsWith("OTP_COOLDOWN"))
-                {
-                    var seconds = ex.Message.Split(':')[1];
-
-                    return ApiResponseFactory.TooManyRequests(
-                        _localizer["OTP_Cooldown", seconds]
-                    );
-                }
-
-                return ApiResponseFactory.InternalServerError(
-                    _localizer["OTP_Send_Failed"]
-                );
-            }
-
-            return ApiResponseFactory.Success(
-                _localizer["ResendConfirmation_Success_Generic"]
-            );
-        }
+        public Task<ApiResponse> ResendConfirmationAccountAsync(string phone) =>
+            _activation.ResendAsync(phone);
 
         public async Task<ApiResponse> ResetPasswordAsync(ResetPasswordDTO dto)
         {
