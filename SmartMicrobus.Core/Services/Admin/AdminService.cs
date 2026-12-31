@@ -22,8 +22,10 @@ namespace SmartMicrobus.Core.Services.Admin
         RoleManager<ApplicationRole> roleManager,
         IUnitOfWork unitOfWork,
         IMapper mapper,
-        IStringLocalizer<AdminService> localizer) : IAdminService
+        IStringLocalizer<AdminService> localizer,
+        TimeProvider? timeProvider = null) : IAdminService
     {
+        private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
         public async Task<ApiResponse> AddManagerAsync(RegisterManagerDTO registerManagerDTO)
         {
             var user = new ApplicationUser
@@ -82,6 +84,7 @@ namespace SmartMicrobus.Core.Services.Admin
                 await unitOfWork.UserRepository
                     .GetPagedUsersWithRolesAsync(query);
 
+            var now = _timeProvider.GetUtcNow();
             var responses = items.Select(u => new ApplicationUserResponse
             {
                 Id = u.Id,
@@ -91,7 +94,7 @@ namespace SmartMicrobus.Core.Services.Admin
                 Roles = u.Role,
                 IsActive = !u.IsDeleted &&
                            (!u.LockoutEnd.HasValue ||
-                            u.LockoutEnd <= DateTimeOffset.UtcNow),
+                            u.LockoutEnd <= now),
                 IsConfirmed = u.IsConfirmed
             }).ToList();
 
@@ -119,6 +122,7 @@ namespace SmartMicrobus.Core.Services.Admin
             if (user == null)
                 return null;
 
+            var now = _timeProvider.GetUtcNow();
             return new ApplicationUserResponse
             {
                 Id = user.Id,
@@ -128,7 +132,7 @@ namespace SmartMicrobus.Core.Services.Admin
                 Roles = user.Role,
                 IsActive = !user.IsDeleted &&
                            (!user.LockoutEnd.HasValue ||
-                            user.LockoutEnd <= DateTimeOffset.UtcNow),
+                            user.LockoutEnd <= now),
                 IsConfirmed = user.IsConfirmed
             };
         }
@@ -155,11 +159,18 @@ namespace SmartMicrobus.Core.Services.Admin
                     localizer["Cannot_Lock_Admin"]);
             }
 
-            await userManager.SetLockoutEnabledAsync(user, true);
+            var enableResult = await userManager.SetLockoutEnabledAsync(user, true);
+            if (!enableResult.Succeeded)
+            {
+                return ApiResponseFactory.Failure(
+                    localizer["LockAccount_Failed"],
+                    400,
+                    enableResult.Errors.Select(e => e.Description).ToArray());
+            }
 
             var result = await userManager.SetLockoutEndDateAsync(
                 user,
-                DateTimeOffset.UtcNow.AddYears(1000));
+                _timeProvider.GetUtcNow().AddYears(1000));
 
             if (!result.Succeeded)
             {
@@ -186,7 +197,7 @@ namespace SmartMicrobus.Core.Services.Admin
 
             var result = await userManager.SetLockoutEndDateAsync(
                 user,
-                DateTimeOffset.UtcNow);
+                null);
 
             if (!result.Succeeded)
             {
@@ -219,7 +230,6 @@ namespace SmartMicrobus.Core.Services.Admin
             user.UserName = user.PhoneNumber;
             user.PhoneNumberConfirmed = false;
             user.EmailConfirmed = false;
-            user.RefreshToken = null;
 
             var result = await userManager.UpdateAsync(user);
 
@@ -256,8 +266,15 @@ namespace SmartMicrobus.Core.Services.Admin
 
             manager.StationId = dto.StationId;
             manager.ApplicationUser.DisplayName = dto.Name;
-            await unitOfWork.ManagerRepository.UpdateAsync(manager);
-            await unitOfWork.CompleteAsync();
+
+            var updateResult = await userManager.UpdateAsync(manager.ApplicationUser);
+            if (!updateResult.Succeeded)
+            {
+                return ApiResponseFactory.Failure(
+                    localizer["CreateManager_Failed"],
+                    400,
+                    updateResult.Errors.Select(e => e.Description).ToArray());
+            }
 
             return ApiResponseFactory.Success(
                 localizer["Manager_Station_Updated_Success"]);

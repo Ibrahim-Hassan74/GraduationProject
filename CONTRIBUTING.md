@@ -51,6 +51,8 @@ For the database suite, run `pwsh -File tests/DatabaseSetup.Tests.ps1 -EfTool do
 
 Run `dotnet test tests/SmartMicrobus.SqlTests -c Release` to exercise queue concurrency, trip completion races, timer replay, scheduling recovery and migration round trips. This separate project starts and removes a SQL Server 2022 container. It uses an isolated database per scenario and a separate scope per operation. A controlled clock and a recording Hangfire client simulate missed and duplicate jobs.
 
+The authentication tests in that project start Kestrel on a random loopback port with synthetic accounts and real SignalR clients. They exercise refresh contention, revocation and passive delivery. Run them alone with `dotnet test tests/SmartMicrobus.SqlTests -c Release --filter FullyQualifiedName~AuthTests`.
+
 ## Branch Naming Convention
 
 Please create a new branch for your work. Use the following prefixes for branch names:

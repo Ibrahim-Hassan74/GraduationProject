@@ -6,11 +6,13 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.AspNetCore.Localization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Localization;
 using Microsoft.OpenApi.Models;
 using SmartMicrobus.API.Filters;
+using SmartMicrobus.API.Hubs;
 using SmartMicrobus.API.Identity;
 using SmartMicrobus.API.Realtime;
 using SmartMicrobus.Core.Domain.IdentityEntities;
@@ -31,9 +33,36 @@ namespace SmartMicrobus.API.StartupExtensions
     {
         public static IServiceCollection ConfigureServices(this IServiceCollection services, IConfiguration configuration)
         {
+            services.ConfigureWebServices(configuration);
+            var prepareHangfireSchema = !bool.TryParse(
+                configuration["Hangfire:PrepareSchemaIfNecessary"],
+                out var parsedPrepareSchema) || parsedPrepareSchema;
+
+            services.AddHangfire(x =>
+                x.UseSqlServerStorage(
+                    configuration.GetConnectionString("DefaultConnection"),
+                    new SqlServerStorageOptions
+                    {
+                        PrepareSchemaIfNecessary = prepareHangfireSchema
+                    }
+                )
+                .UseConsole());
+
+            services.AddHangfireServer();
+            return services;
+        }
+
+        /// <summary>Registers the web layer separately from the background job server.</summary>
+        public static IServiceCollection ConfigureWebServices(this IServiceCollection services, IConfiguration configuration)
+        {
             services.AddControllers();
 
-            services.AddSignalR();
+            services.AddSingleton<ProtectedHubSessions>();
+            services.AddHostedService(sp => sp.GetRequiredService<ProtectedHubSessions>());
+            services.AddSignalR()
+                .AddHubOptions<DriverDashboardHub>(options => options.AddFilter<ProtectedHubSessions>())
+                .AddHubOptions<DriverQueueHub>(options => options.AddFilter<ProtectedHubSessions>())
+                .AddHubOptions<LocationTrackingHub>(options => options.AddFilter<ProtectedHubSessions>());
 
             services.AddHttpContextAccessor();
 
@@ -197,23 +226,6 @@ namespace SmartMicrobus.API.StartupExtensions
             services.AddEndpointsApiExplorer();
 
             services.AddHttpClient();
-
-            var prepareHangfireSchema = !bool.TryParse(
-                configuration["Hangfire:PrepareSchemaIfNecessary"],
-                out var parsedPrepareSchema) || parsedPrepareSchema;
-
-            services.AddHangfire(x =>
-                x.UseSqlServerStorage(
-                    configuration.GetConnectionString("DefaultConnection"),
-                    new SqlServerStorageOptions
-                    {
-                        PrepareSchemaIfNecessary = prepareHangfireSchema
-                    }
-                )
-                .UseConsole());
-
-            services.AddHangfireServer();
-
             return services;
         }
 

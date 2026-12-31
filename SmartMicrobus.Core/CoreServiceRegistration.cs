@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 using SmartMicrobus.Core.Domain.Options;
 using SmartMicrobus.Core.Enums;
@@ -25,8 +26,7 @@ using SmartMicrobus.Core.Services.Staff;
 using SmartMicrobus.Core.Services.Stations;
 using SmartMicrobus.Core.ServiceContracts.Admin;
 using SmartMicrobus.Core.Services.Admin;
-using System.Security.Claims;
-using System.Text;
+using System.IdentityModel.Tokens.Jwt;
 using System.Text.Json;
 using SmartMicrobus.Core.Services.Manager;
 using SmartMicrobus.Core.Services.Report;
@@ -51,79 +51,102 @@ namespace SmartMicrobus.Core
                 }
             }, typeof(CoreServiceRegistration).Assembly);
 
+            services.TryAddSingleton(TimeProvider.System);
+            services.AddScoped<IAuthSessionValidator, AuthSessionValidator>();
+
             services.AddAuthentication(options =>
             {
                 options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
                 options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
-            }).AddJwtBearer(options =>
-            {
-                options.TokenValidationParameters = new TokenValidationParameters
+            }).AddJwtBearer();
+
+            services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme)
+                .Configure<TimeProvider>((options, timeProvider) =>
                 {
-                    ValidateIssuer = true,
-                    ValidateAudience = true,
-                    ValidateLifetime = true,
-                    ValidateIssuerSigningKey = true,
-                    ValidIssuer = configuration["Jwt:Issuer"],
-                    ValidAudiences = configuration.GetSection("Jwt:Audiences").Get<List<string>>(),
-                    RoleClaimType = ClaimTypes.Role,
-                    IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(configuration["Jwt:Key"]))
-                };
-                options.Events = new JwtBearerEvents
-                {
-                    OnMessageReceived = context =>
+                    options.TimeProvider = timeProvider;
+                    options.TokenValidationParameters = AuthTokenHelper.CreateTokenValidationParameters(
+                        configuration,
+                        validateLifetime: true,
+                        timeProvider: timeProvider);
+                    options.Events = new JwtBearerEvents
                     {
-                        var accessToken = context.Request.Query["access_token"];
-
-                        var path = context.HttpContext.Request.Path;
-
-                        if (!string.IsNullOrEmpty(accessToken) &&
-                            path.StartsWithSegments("/hubs"))
+                        OnMessageReceived = context =>
                         {
-                            context.Token = accessToken;
-                        }
+                            var accessToken = context.Request.Query["access_token"];
 
-                        if (path.StartsWithSegments("/dashboard"))
-                        {
-                            var token = context.Request.Query["token"].FirstOrDefault();
-                            if (string.IsNullOrEmpty(token))
+                            var path = context.HttpContext.Request.Path;
+
+                            if (!string.IsNullOrEmpty(accessToken) &&
+                                path.StartsWithSegments("/hubs"))
                             {
-                                token = context.Request.Cookies["hangfire_token"];
+                                context.Token = accessToken;
                             }
-                            if (!string.IsNullOrEmpty(token))
+
+                            if (path.StartsWithSegments("/dashboard"))
                             {
-                                context.Token = token;
+                                var token = context.Request.Query["token"].FirstOrDefault();
+                                if (string.IsNullOrEmpty(token))
+                                {
+                                    token = context.Request.Cookies["hangfire_token"];
+                                }
+                                if (!string.IsNullOrEmpty(token))
+                                {
+                                    context.Token = token;
+                                }
                             }
-                        }
 
-                        return Task.CompletedTask;
-                    },
+                            return Task.CompletedTask;
+                        },
 
-                    OnAuthenticationFailed = context =>
-                    {
-                        var failedPath = context.HttpContext.Request.Path;
-                        if (failedPath.StartsWithSegments("/dashboard") &&
-                            context.HttpContext.Request.Cookies.ContainsKey("hangfire_token"))
+                        OnTokenValidated = async context =>
                         {
-                            context.HttpContext.Response.Cookies.Delete("hangfire_token",
-                                new CookieOptions { Path = "/dashboard" });
+                            var alg = context.SecurityToken switch
+                            {
+                                JsonWebToken jsonWebToken =>
+                                    string.IsNullOrEmpty(jsonWebToken.Enc) ? jsonWebToken.Alg : null,
+                                JwtSecurityToken jwtSecurityToken =>
+                                    string.IsNullOrEmpty(jwtSecurityToken.Header.Enc) ? jwtSecurityToken.Header.Alg : null,
+                                _ => null
+                            };
+
+                            if (!string.Equals(alg, SecurityAlgorithms.HmacSha256, StringComparison.Ordinal) ||
+                                context.Principal is null)
+                            {
+                                ClearHangfireTokenCookieIfNeeded(context.HttpContext);
+                                context.Fail("Invalid authentication token.");
+                                return;
+                            }
+
+                            var sessionValidator = context.HttpContext.RequestServices
+                                .GetRequiredService<IAuthSessionValidator>();
+
+                            if (!await sessionValidator.IsValidAsync(context.Principal))
+                            {
+                                ClearHangfireTokenCookieIfNeeded(context.HttpContext);
+                                context.Fail("Authentication session is no longer valid.");
+                            }
+                        },
+
+                        OnAuthenticationFailed = context =>
+                        {
+                            ClearHangfireTokenCookieIfNeeded(context.HttpContext);
+                            return Task.CompletedTask;
+                        },
+
+                        OnChallenge = context =>
+                        {
+                            context.HandleResponse();
+                            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                            context.Response.ContentType = "application/json";
+
+                            var result = JsonSerializer.Serialize(
+                                ApiResponseFactory.Unauthorized("You are not authorized.")
+                            );
+
+                            return context.Response.WriteAsync(result);
                         }
-                        return Task.CompletedTask;
-                    },
-
-                    OnChallenge = context =>
-                    {
-                        context.HandleResponse();
-                        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-                        context.Response.ContentType = "application/json";
-
-                        var result = JsonSerializer.Serialize(
-                            ApiResponseFactory.Unauthorized("You are not authorized.")
-                        );
-
-                        return context.Response.WriteAsync(result);
-                    }
-                };
-            });
+                    };
+                });
 
             services.AddAuthorization(options =>
             {
@@ -153,7 +176,6 @@ namespace SmartMicrobus.Core
             services.Configure<WhatsAppSettings>(configuration.GetSection("WhatsAppSettings"));
             services.Configure<CustomWhatsAppSettings>(configuration.GetSection("CustomWhatsApp"));
             services.AddHttpClient<IWhatsAppService, WhatsAppService>();
-            services.TryAddSingleton(TimeProvider.System);
             services.AddSingleton<IImageService, ImageService>();
             services.AddScoped<IJwtService, JwtService>();
             services.AddScoped<IAuthService, AuthService>();
@@ -181,6 +203,16 @@ namespace SmartMicrobus.Core
             services.AddScoped<ResetDailyQueueJob>();
             services.AddSingleton<IJobScheduler, HangfireJobScheduler>();       
             return services;
+        }
+
+        private static void ClearHangfireTokenCookieIfNeeded(HttpContext httpContext)
+        {
+            if (httpContext.Request.Path.StartsWithSegments("/dashboard") &&
+                httpContext.Request.Cookies.ContainsKey("hangfire_token"))
+            {
+                httpContext.Response.Cookies.Delete("hangfire_token",
+                    new CookieOptions { Path = "/dashboard" });
+            }
         }
     }
 }

@@ -5,21 +5,10 @@ using SmartMicrobus.Core.ServiceContracts.Notification;
 
 namespace SmartMicrobus.API.Realtime
 {
-    public class LocationBroadcastService: ILocationBroadcastService
+    public class LocationBroadcastService(IHubContext<LocationTrackingHub> hub, ProtectedHubSessions sessions)
+        : ILocationBroadcastService
     {
-        private readonly IHubContext<LocationTrackingHub> _hubContext;
-
-        public LocationBroadcastService(IHubContext<LocationTrackingHub> hubContext)
-        {
-            _hubContext = hubContext;
-        }
-
-  
-        public async Task BroadcastDriverLocationAsync(Guid driverId, RouteResultDTO routeResult)
-        {
-            var groupName = $"driver-{driverId}";
-
-            await _hubContext.Clients.Group(groupName).SendAsync("ReceiveLocation", routeResult);
-        }
+        public Task BroadcastDriverLocationAsync(Guid driverId, RouteResultDTO routeResult) =>
+            sessions.SendAsync(hub, $"driver-{driverId}", "ReceiveLocation", routeResult);
     }
 }

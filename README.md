@@ -277,7 +277,7 @@ erDiagram
         Guid Id PK
         string DisplayName
         string PhoneNumber
-        string RefreshToken
+        string RefreshTokenHash
         bool IsDeleted
     }
 
@@ -380,14 +380,16 @@ sequenceDiagram
     User->>API: POST /confirm-account {phone, otp}
     API->>AuthService: ConfirmAccountAsync()
     AuthService->>Identity: Verify hashed OTP
-    AuthService->>JWT: Generate JWT + RefreshToken
-    API-->>User: 200 OK {accessToken, refreshToken}
+    API-->>User: Account confirmed
+    User->>API: POST /login
+    AuthService->>JWT: Issue access and refresh tokens
+    API-->>User: 200 OK {token, refreshToken}
 
-    User->>API: POST /generate-new-jwt-token
+    User->>API: POST /generate-new-jwt-token {token, refreshToken}
     API->>AuthService: RefreshTokenAsync()
     AuthService->>Identity: Validate + Rotate RefreshToken
     AuthService->>JWT: Generate new JWT
-    API-->>User: 200 OK {newAccessToken, newRefreshToken}
+    API-->>User: 200 OK {token, refreshToken}
 ```
 
 ### JWT Claims
@@ -396,8 +398,18 @@ sequenceDiagram
 | :--------------------- | :--------------------- | :------------------------ |
 | `sub` (NameIdentifier) | User.Id                | User identification       |
 | `role`                 | ASP.NET Identity Roles | RBAC authorization        |
-| `StationId`            | Manager/Staff entity   | Station-scoped operations |
+| `StationId` / `station_id` | Manager / staff assignment | Station-scoped operations |
 | `jti`                  | New GUID per token     | Token uniqueness          |
+
+### Session lifecycle and upgrade
+
+The API keeps one refresh token hash per user. A new login replaces the previous refresh token. Clients must serialize refresh calls and persist both returned tokens together. A refresh token can be used once, including when two requests arrive concurrently. If the response is lost and the previous token has already been consumed, sign in again. An expired access token can accompany a valid refresh token.
+
+Logout, password resets, lockouts, account deletion and changes to roles or station assignments invalidate earlier sessions. Protected requests and hub invocations check current account state. The driver dashboard, driver queue and location hubs also check subscriptions before private delivery. Reconnect protected hubs with a fresh access token after expiry. Anonymous route tracking remains public.
+
+**Cutover requires signing in again.** Stop prior workers and API instances, verify the backup, run setup and restart the API. The migration discards legacy refresh credentials. Rolling back the schema cannot recover those credentials. Check client refresh behavior before rollout.
+
+Use a single API instance for the in-memory connection registry. Before scaling out, provide shared delivery and revocation across instances and repeat the passive-delivery tests across nodes.
 
 ### Authorization Matrix
 
@@ -430,7 +442,7 @@ sequenceDiagram
 | POST   | `/verify-otp`             | —      | Verify reset OTP            |
 | POST   | `/reset-password`         | —      | Set new password            |
 | POST   | `/generate-new-jwt-token` | —      | Refresh JWT                 |
-| POST   | `/logout`                 | Bearer | Invalidate refresh token    |
+| POST   | `/logout`                 | Bearer | Revoke account sessions     |
 | GET    | `/me`                     | Bearer | Get current user profile    |
 | PATCH  | `/upload-photo`           | Bearer | Upload profile photo        |
 | DELETE | `/delete-photo`           | Bearer | Remove profile photo        |
