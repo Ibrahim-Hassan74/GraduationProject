@@ -7,6 +7,7 @@ namespace SmartMicrobus.Core.RepositoryContracts
     public interface IRouteRepository : IGenericRepository<Route>
     {
         Task<Route?> LockByIdAsync(Guid routeId);
+        Task<Route?> LockByStationsAsync(Guid fromStationId, Guid toStationId);
         void Remove(Route route);
         //Task<List<Route>> GetRoutesByFromAsync(string from);
         //Task<List<string>> GetDistinctFromCitiesAsync(bool isArabic);

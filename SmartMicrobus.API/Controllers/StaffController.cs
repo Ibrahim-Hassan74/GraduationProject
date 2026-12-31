@@ -2,7 +2,6 @@
 using Microsoft.AspNetCore.Mvc;
 using SmartMicrobus.Core.DTO.Staff;
 using SmartMicrobus.Core.Enums;
-using SmartMicrobus.Core.Helper;
 using SmartMicrobus.Core.ServiceContracts.Staff;
 
 namespace SmartMicrobus.API.Controllers
@@ -15,16 +14,14 @@ namespace SmartMicrobus.API.Controllers
         [HttpPost("check-in")]
         public async Task<IActionResult> CheckInAtGate([FromBody] CheckInRequest request)
         {
-            if (!User.TryGetStationId(out var stationId))
-                return Forbid();
-            var response = await _staffService.CheckInAtGateAsync(request.QrCode, stationId);
+            var response = await _staffService.CheckInAtGateAsync(request.QrCode, User);
             return ToActionResult(response);
         }
 
         [HttpPost("check-out")]
         public async Task<IActionResult> CheckOutAtGate([FromBody] CheckOutRequest request)
         {
-            var response = await _staffService.CheckOutAtGateAsync(request.QrCode);
+            var response = await _staffService.CheckOutAtGateAsync(request.QrCode, User);
 
             return ToActionResult(response);
         }

@@ -1,6 +1,7 @@
 using Hangfire;
 using Hangfire.Common;
 using Hangfire.States;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -11,6 +12,7 @@ using SmartMicrobus.Core.DTO.Common;
 using SmartMicrobus.Core.DTO.Driver;
 using SmartMicrobus.Core.DTO.Queue;
 using SmartMicrobus.Core.DTO.Route;
+using SmartMicrobus.Core.Helper;
 using SmartMicrobus.Core.ServiceContracts.Common;
 using SmartMicrobus.Core.ServiceContracts.Notification;
 using SmartMicrobus.Core.ServiceContracts.Route;
@@ -18,6 +20,7 @@ using SmartMicrobus.Core.ServiceContracts.Staff;
 using SmartMicrobus.Infrastructure;
 using SmartMicrobus.Infrastructure.Data;
 using System.Collections.Concurrent;
+using System.Security.Claims;
 using System.Security.Cryptography;
 using Xunit;
 
@@ -30,6 +33,7 @@ internal sealed class TransitScenario : IAsyncDisposable
     public Guid Destination { get; } = Guid.NewGuid();
     public Recorder Events { get; } = new();
     public ScenarioClock Clock { get; } = new();
+    private readonly Dictionary<Guid, ClaimsPrincipal> _gateStaff = new();
 
     public TransitScenario(SqlServerFixture server, Action<IServiceCollection>? configure = null)
     {
@@ -93,6 +97,16 @@ internal sealed class TransitScenario : IAsyncDisposable
         if (reverse) Assert.True((await AddRoute(Destination, Origin, 17)).Success);
         return await Read(async db =>
         {
+            var role = new ApplicationRole { Id = Guid.NewGuid(), Name = "Staff", NormalizedName = "STAFF" };
+            db.Roles.Add(role);
+            var staff = new[] { Origin, Destination }.Select(stationId => new Staff
+            {
+                Id = Guid.NewGuid(), StationId = stationId,
+                User = new ApplicationUser { Id = Guid.NewGuid(), DisplayName = "Gate", PhoneNumberConfirmed = true }
+            }).ToArray();
+            db.Staff.AddRange(staff);
+            foreach (var member in staff)
+                db.UserRoles.Add(new IdentityUserRole<Guid> { UserId = member.User.Id, RoleId = role.Id });
             var route = await db.Routes.SingleAsync(r => r.FromStationId == Origin);
             var buses = Enumerable.Range(1, count).Select(i =>
             {
@@ -110,8 +124,29 @@ internal sealed class TransitScenario : IAsyncDisposable
             }).ToArray();
             db.Microbuses.AddRange(buses);
             await db.SaveChangesAsync();
+            await LoadGateStaffAsync(db);
             return buses;
         });
+    }
+
+    public async Task ReloadGateStaffAsync()
+    {
+        await using var scope = _services.CreateAsyncScope();
+        await LoadGateStaffAsync(scope.ServiceProvider.GetRequiredService<ApplicationDbContext>());
+    }
+
+    private async Task LoadGateStaffAsync(ApplicationDbContext db)
+    {
+        foreach (var member in await db.Staff.AsNoTracking().Include(s => s.User).ToListAsync())
+        {
+            _gateStaff[member.StationId] = new ClaimsPrincipal(new ClaimsIdentity(new[]
+            {
+                new Claim(ClaimTypes.NameIdentifier, member.User.Id.ToString()),
+                new Claim(ClaimTypes.Role, "Staff"),
+                new Claim(CustomClaims.AuthVersion, member.User.AuthVersion.ToString()),
+                new Claim(CustomClaims.StationId, member.StationId.ToString())
+            }, "fixture"));
+        }
     }
 
     public string Token(Microbus bus, Guid? driver = null)
@@ -125,10 +160,10 @@ internal sealed class TransitScenario : IAsyncDisposable
     }
 
     public Task<ApiResponse> Enter(Microbus bus, Guid? station = null, Guid? driver = null) =>
-        Run<IStaffService, ApiResponse>(s => s.CheckInAtGateAsync(Token(bus, driver), station ?? Origin));
+        Run<IStaffService, ApiResponse>(s => s.CheckInAtGateAsync(Token(bus, driver), _gateStaff[station ?? Origin]));
 
-    public Task<ApiResponse> Depart(Microbus bus) =>
-        Run<IStaffService, ApiResponse>(s => s.CheckOutAtGateAsync(Token(bus)));
+    public Task<ApiResponse> Depart(Microbus bus, Guid? station = null) =>
+        Run<IStaffService, ApiResponse>(s => s.CheckOutAtGateAsync(Token(bus), _gateStaff[station ?? Origin]));
 
     public static async Task<T[]> Race<T>(params Func<Task<T>>[] actions)
     {

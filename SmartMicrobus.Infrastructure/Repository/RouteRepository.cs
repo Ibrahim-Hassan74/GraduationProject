@@ -17,11 +17,29 @@ namespace SmartMicrobus.Infrastructure.Repository
             _context = context;
         }
 
-        public async Task<Route?> LockByIdAsync(Guid routeId)
+        private IQueryable<Route> LockedRoute(Guid routeId) =>
+            _context.Routes.FromSqlInterpolated($"SELECT * FROM [Routes] WITH (UPDLOCK, HOLDLOCK) WHERE [Id] = {routeId}");
+
+        public Task<Route?> LockByIdAsync(Guid routeId) =>
+            LockedRoute(routeId).FirstOrDefaultAsync();
+
+        public async Task<Route?> LockByStationsAsync(Guid fromStationId, Guid toStationId)
         {
-            return await _context.Routes
-                .FromSqlInterpolated($"SELECT * FROM [Routes] WITH (UPDLOCK, HOLDLOCK) WHERE [Id] = {routeId}")
+            // Resolve without holding the station-pair index, then lock by primary key like route deletion.
+            var id = await _context.Routes
+                .Where(r => r.FromStationId == fromStationId && r.ToStationId == toStationId)
+                .Select(r => (Guid?)r.Id)
+                .SingleOrDefaultAsync();
+            if (id is null)
+                return null;
+
+            // Read the fare under the lock, even when the assigned route is already tracked.
+            var route = await LockedRoute(id.Value)
+                .AsNoTracking()
+                .Include(r => r.FromStation)
+                .Include(r => r.ToStation)
                 .FirstOrDefaultAsync();
+            return route?.FromStationId == fromStationId && route.ToStationId == toStationId ? route : null;
         }
 
         public void Remove(Route route)

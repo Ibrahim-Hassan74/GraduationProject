@@ -484,6 +484,10 @@ Passengers can submit a report by plate without looking up private driver detail
 | POST   | `/check-in`  | Staff | QR scan → join queue  |
 | POST   | `/check-out` | Staff | QR scan → create trip |
 
+Staff and managers can check a vehicle in at either end of its assigned line when an outbound route and queue exist there. A matching arrival closes the incoming trip in the same transaction. A trip from another line stays open.
+
+Only staff at the departure station can check out a vehicle. The API verifies the current account and station before committing. It requires an active entry for the same driver, vehicle and outbound queue. Concurrent scans can start only one trip. The server selects the direction and fare from the gate station. Clients send only `qrCode`.
+
 ### Manager (`/api/v1/Manager`)
 
 | Method | Endpoint                     | Auth    | Description                |

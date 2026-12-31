@@ -213,12 +213,7 @@ namespace SmartMicrobus.Core.Services.Manager
                 {
                     unitOfWork.ClearTracker();
 
-                    Core.Domain.Entities.Route? targetRoute = null;
-                    if (updateRequest.RouteId.HasValue)
-                    {
-                        targetRoute = await unitOfWork.RouteRepository.LockByIdAsync(updateRequest.RouteId.Value);
-                    }
-
+                    // Match gate scans, which lock the vehicle before its outbound route.
                     var microbus = await unitOfWork.MicrobusRepository.LockByIdAsync(microbusId);
                     if (microbus is null || microbus.StationId != stationId)
                     {
@@ -228,6 +223,7 @@ namespace SmartMicrobus.Core.Services.Manager
 
                     if (updateRequest.RouteId.HasValue)
                     {
+                        var targetRoute = await unitOfWork.RouteRepository.LockByIdAsync(updateRequest.RouteId.Value);
                         if (targetRoute is null)
                         {
                             failureResponse = ApiResponseFactory.NotFound("Route not found.");

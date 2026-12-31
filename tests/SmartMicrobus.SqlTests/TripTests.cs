@@ -48,7 +48,7 @@ public sealed partial class TripTests(SqlServerFixture server)
         Assert.Equal(s.Clock.GetUtcNow().AddMinutes(30), outbound.ExpectedEndAt);
         Assert.False(string.IsNullOrWhiteSpace(outbound.ScheduledJobId));
         Assert.True((await s.Enter(bus, s.Destination)).Success);
-        Assert.True((await s.Depart(bus)).Success);
+        Assert.True((await s.Depart(bus, s.Destination)).Success);
         var trips = await s.Read(db => db.Trips.ToListAsync());
         var ended = trips.Single(t => t.Id == outbound.Id);
         var returning = trips.Single(t => t.Id != outbound.Id);
