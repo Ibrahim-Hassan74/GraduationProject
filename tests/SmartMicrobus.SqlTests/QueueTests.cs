@@ -35,6 +35,9 @@ public sealed class QueueTests(SqlServerFixture server)
             await db.Database.MigrateAsync();
             return 0;
         });
+        // Re-applying RevocableSessions invalidates every pre-upgrade staff principal.
+        Assert.Equal(401, (await s.Enter(buses[2])).StatusCode);
+        await s.ReloadGateStaffAsync();
         Assert.True((await s.Enter(buses[2])).Success);
         await AssertQueue(s, buses[2], 3);
         Assert.Equal(3, s.Events.Added.Last().Position);

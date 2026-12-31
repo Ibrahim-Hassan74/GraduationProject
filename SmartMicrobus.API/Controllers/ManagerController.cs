@@ -171,10 +171,7 @@ namespace SmartMicrobus.API.Controllers
         [HttpPost("check-in")]
         public async Task<IActionResult> CheckInAtGate([FromBody] CheckInRequest request)
         {
-            if (!User.TryGetStationId(out var stationId))
-                return Forbid();
-
-            var response = await staffService.CheckInAtGateAsync(request.QrCode, stationId);
+            var response = await staffService.CheckInAtGateAsync(request.QrCode, User);
             return ToActionResult(response);
         }
 

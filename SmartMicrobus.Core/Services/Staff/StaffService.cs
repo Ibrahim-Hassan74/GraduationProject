@@ -1,4 +1,5 @@
-﻿using AutoMapper;
+﻿using System.Security.Claims;
+using AutoMapper;
 using Microsoft.Extensions.Localization;
 using SmartMicrobus.Core.Domain.Entities;
 using SmartMicrobus.Core.DTO.Common;
@@ -30,6 +31,7 @@ namespace SmartMicrobus.Core.Services.Staff
         private readonly DriverDashboardRealtimeService _dashboardRealtimeService;
         private readonly ITripService _tripService;
         private readonly IRouteTrackingNotificationService _routeTrackingNotificationService;
+        private readonly IAuthSessionValidator _authSessionValidator;
         private readonly TimeProvider _timeProvider;
 
         public StaffService(IUnitOfWork unitOfWork,
@@ -40,6 +42,7 @@ namespace SmartMicrobus.Core.Services.Staff
             DriverDashboardRealtimeService dashboardRealtimeService,
             ITripService tripService,
             IRouteTrackingNotificationService routeTrackingNotificationService,
+            IAuthSessionValidator authSessionValidator,
             TimeProvider timeProvider)
         {
             _unitOfWork = unitOfWork;
@@ -55,14 +58,21 @@ namespace SmartMicrobus.Core.Services.Staff
             _dashboardRealtimeService = dashboardRealtimeService;
             _tripService = tripService;
             _routeTrackingNotificationService = routeTrackingNotificationService;
+            _authSessionValidator = authSessionValidator;
             _timeProvider = timeProvider;
         }
 
-        public async Task<ApiResponse> CheckInAtGateAsync(string qrCode, Guid stationId)
+        public async Task<ApiResponse> CheckInAtGateAsync(string qrCode, ClaimsPrincipal actor)
         {
-            var payload = _qrTokenService.DecryptToken(qrCode);
+            if (ValidateActor(actor, allowManager: true, out var stationId) is { } actorError)
+                return actorError;
 
-            if (payload == null)
+            if (!await _authSessionValidator.IsValidAsync(actor))
+                return ApiResponseFactory.Unauthorized();
+
+            var payload = string.IsNullOrWhiteSpace(qrCode) ? null : _qrTokenService.DecryptToken(qrCode);
+
+            if (payload == null || payload.DriverId == Guid.Empty || payload.MicrobusId == Guid.Empty)
                 return ApiResponseFactory.BadRequest(_localizer["Queue_Invalid_QR"]);
 
             ApiResponse? failureResponse = null;
@@ -82,52 +92,13 @@ namespace SmartMicrobus.Core.Services.Staff
                     endedTrip = null;
                     queueResponse = null;
 
-                    var driver = await _unitOfWork.DriverRepository.LockByIdAsync(payload.DriverId);
-                    if (driver == null)
+                    var scan = await LockGateAsync(payload, stationId);
+                    if (scan.Gate is null)
                     {
-                        failureResponse = ApiResponseFactory.BadRequest(_localizer["Queue_Invalid_QR"]);
+                        failureResponse = scan.Error;
                         return;
                     }
-
-                    var microbus = await _microbusRepository.LockByIdAsync(payload.MicrobusId);
-                    if (microbus == null)
-                    {
-                        failureResponse = ApiResponseFactory.NotFound(_localizer["Queue_Microbus_Not_Found"]);
-                        return;
-                    }
-
-                    var baseRoute = await _routeRepository.GetByIdAsync(payload.RouteId);
-                    if (baseRoute == null)
-                    {
-                        failureResponse = ApiResponseFactory.BadRequest(_localizer["InvalidRoute"]);
-                        return;
-                    }
-
-                    Guid destinationStationId;
-                    if (baseRoute.FromStationId == stationId)
-                        destinationStationId = baseRoute.ToStationId;
-                    else if (baseRoute.ToStationId == stationId)
-                        destinationStationId = baseRoute.FromStationId;
-                    else
-                    {
-                        failureResponse = ApiResponseFactory.BadRequest(_localizer["MicrobusInvalidStartStation"]);
-                        return;
-                    }
-
-                    var route = await _routeRepository.GetByStationsAsync(stationId, destinationStationId);
-                    // Match deletion's route → queue lock order before taking any queue index locks.
-                    if (route == null || await _routeRepository.LockByIdAsync(route.Id) == null)
-                    {
-                        failureResponse = ApiResponseFactory.BadRequest(_localizer["InvalidRoute"]);
-                        return;
-                    }
-
-                    var queue = await _queueRepository.LockByStationAndRouteAsync(stationId, route.Id);
-                    if (queue == null)
-                    {
-                        failureResponse = ApiResponseFactory.BadRequest(_localizer["Queue_Not_Found"]);
-                        return;
-                    }
+                    var (driver, microbus, route, queue) = scan.Gate;
 
                     if (await _queueItemRepository.ExistsActiveByDriverIdAsync(payload.DriverId) ||
                         await _queueItemRepository.ExistsActiveByMicrobusIdAsync(payload.MicrobusId))
@@ -148,20 +119,34 @@ namespace SmartMicrobus.Core.Services.Staff
                         return;
                     }
 
+                    Trip? arrivingTrip = null;
                     if (startedTrips.Count == 1)
                     {
                         var activeTrip = startedTrips[0];
-                        if (activeTrip.DriverId != payload.DriverId ||
-                            activeTrip.MicrobusId != payload.MicrobusId ||
-                            activeTrip.Route == null ||
-                            activeTrip.Route.ToStationId != stationId)
+                        if (!IsMatchingIncomingTrip(
+                            activeTrip,
+                            payload.DriverId,
+                            payload.MicrobusId,
+                            stationId,
+                            route.ToStationId))
                         {
                             failureResponse = ApiResponseFactory.Conflict(_localizer["ActiveTripArrivalMismatch"]);
                             return;
                         }
 
+                        arrivingTrip = activeTrip;
+                    }
+
+                    if (!await _authSessionValidator.IsValidAsync(actor))
+                    {
+                        failureResponse = ApiResponseFactory.Unauthorized();
+                        return;
+                    }
+
+                    if (arrivingTrip != null)
+                    {
                         var completed = await _tripRepository.TryCompleteStartedTripAsync(
-                            activeTrip.Id,
+                            arrivingTrip.Id,
                             payload.DriverId,
                             now,
                             TripCompletionReasons.Arrival,
@@ -169,7 +154,7 @@ namespace SmartMicrobus.Core.Services.Staff
 
                         if (completed)
                         {
-                            endedTrip = activeTrip;
+                            endedTrip = arrivingTrip;
                         }
                         else if (await _tripRepository.ExistsStartedForDriverOrMicrobusAsync(payload.DriverId, payload.MicrobusId))
                         {
@@ -248,11 +233,17 @@ namespace SmartMicrobus.Core.Services.Staff
             return ApiResponseFactory.Success(_localizer["Queue_Scan_Success"]);
         }
 
-        public async Task<ApiResponse> CheckOutAtGateAsync(string qrCode)
+        public async Task<ApiResponse> CheckOutAtGateAsync(string qrCode, ClaimsPrincipal actor)
         {
-            var payload = _qrTokenService.DecryptToken(qrCode);
+            if (ValidateActor(actor, allowManager: false, out var stationId) is { } actorError)
+                return actorError;
 
-            if (payload == null)
+            if (!await _authSessionValidator.IsValidAsync(actor))
+                return ApiResponseFactory.Unauthorized();
+
+            var payload = string.IsNullOrWhiteSpace(qrCode) ? null : _qrTokenService.DecryptToken(qrCode);
+
+            if (payload == null || payload.DriverId == Guid.Empty || payload.MicrobusId == Guid.Empty)
                 return ApiResponseFactory.BadRequest(_localizer["Queue_Invalid_QR"]);
 
             ApiResponse? failureResponse = null;
@@ -270,57 +261,39 @@ namespace SmartMicrobus.Core.Services.Staff
                     _unitOfWork.ClearTracker();
                     failureResponse = null;
 
-                    var driver = await _unitOfWork.DriverRepository.LockByIdAsync(payload.DriverId);
-                    if (driver == null)
+                    var scan = await LockGateAsync(payload, stationId);
+                    if (scan.Gate is null)
+                    {
+                        failureResponse = scan.Error;
+                        return;
+                    }
+                    var (driver, microbus, route, queue) = scan.Gate;
+
+                    var queueItem = await _queueItemRepository.GetActiveByDriverIdAsync(payload.DriverId);
+                    if (queueItem == null ||
+                        queueItem.DriverId != driver.Id ||
+                        queueItem.LeftAt != null ||
+                        (queueItem.Status != QueueStatus.Waiting && queueItem.Status != QueueStatus.YourTurn))
                     {
                         failureResponse = ApiResponseFactory.BadRequest(_localizer["Queue_Driver_Not_In_Queue"]);
                         return;
                     }
 
-                    var activeRef = await _queueItemRepository.GetActiveReferenceByDriverIdAsync(payload.DriverId);
-                    if (activeRef == null)
-                    {
-                        failureResponse = ApiResponseFactory.BadRequest(_localizer["Queue_Driver_Not_In_Queue"]);
-                        return;
-                    }
-
-                    if (activeRef.Value.MicrobusId != payload.MicrobusId)
+                    if (queueItem.MicrobusId != microbus.Id)
                     {
                         failureResponse = ApiResponseFactory.BadRequest(_localizer["Queue_Invalid_QR"]);
                         return;
                     }
 
-                    var microbus = await _microbusRepository.LockByIdAsync(activeRef.Value.MicrobusId);
-                    if (microbus == null)
+                    if (queueItem.QueueId != queue.Id ||
+                        queueItem.Queue == null ||
+                        queueItem.Queue.StationId != stationId ||
+                        queueItem.Queue.RouteId != route.Id)
                     {
-                        failureResponse = ApiResponseFactory.NotFound(_localizer["Queue_Microbus_Not_Found"]);
-                        return;
-                    }
-
-                    var queue = await _queueRepository.LockByIdAsync(activeRef.Value.QueueId);
-                    if (queue == null)
-                    {
-                        failureResponse = ApiResponseFactory.BadRequest(_localizer["Queue_Not_Found"]);
-                        return;
-                    }
-
-                    var queueItem = await _queueItemRepository.GetActiveByDriverIdAsync(payload.DriverId);
-                    if (queueItem == null || queueItem.QueueId != queue.Id || queueItem.MicrobusId != microbus.Id)
-                    {
-                        failureResponse = ApiResponseFactory.BadRequest(_localizer["Queue_Driver_Not_In_Queue"]);
-                        return;
-                    }
-
-                    var route = await _routeRepository.GetByIdAsync(queue.RouteId, r => r.FromStation, r => r.ToStation);
-                    if (route == null)
-                    {
-                        failureResponse = ApiResponseFactory.BadRequest(_localizer["RouteNotFound"]);
-                        return;
-                    }
-
-                    if (route.FromStation == null || route.ToStation == null)
-                    {
-                        failureResponse = ApiResponseFactory.NotFound(_localizer["StationsNotFound"]);
+                        failureResponse = ApiResponseFactory.BadRequest(
+                            queueItem.Queue?.StationId == stationId
+                                ? _localizer["InvalidRoute"]
+                                : _localizer["MicrobusInvalidStartStation"]);
                         return;
                     }
 
@@ -337,13 +310,19 @@ namespace SmartMicrobus.Core.Services.Staff
                         return;
                     }
 
+                    if (!await _authSessionValidator.IsValidAsync(actor))
+                    {
+                        failureResponse = ApiResponseFactory.Unauthorized();
+                        return;
+                    }
+
                     var trip = new Trip
                     {
                         Id = Guid.NewGuid(),
                         DriverId = payload.DriverId,
                         MicrobusId = queueItem.MicrobusId,
                         RouteId = route.Id,
-                        StationId = route.FromStationId,
+                        StationId = stationId,
                         StartedAt = now,
                         ExpectedEndAt = expectedEndAt,
                         ExpiresAt = expiresAt,
@@ -389,6 +368,80 @@ namespace SmartMicrobus.Core.Services.Staff
                 await _routeTrackingNotificationService.NotifyRouteUpdated(reverseRoute.Id);
 
             return ApiResponseFactory.Success(_localizer["Queue_Scan_Success"]);
+        }
+
+        private static ApiResponse? ValidateActor(
+            ClaimsPrincipal? actor,
+            bool allowManager,
+            out Guid stationId)
+        {
+            stationId = Guid.Empty;
+
+            if (actor?.Identity?.IsAuthenticated != true)
+                return ApiResponseFactory.Unauthorized();
+
+            if (!AuthTokenHelper.TryGetRoleSet(actor, out var roles))
+                return ApiResponseFactory.Unauthorized();
+
+            var allowedRole = roles.Contains(nameof(UserRole.Staff)) ||
+                (allowManager && roles.Contains(nameof(UserRole.Manager)));
+            if (!allowedRole)
+                return ApiResponseFactory.Forbidden();
+
+            if (!actor.TryGetStationId(out stationId))
+                return ApiResponseFactory.Forbidden();
+
+            return null;
+        }
+
+        private sealed record GateEntry(Driver Driver, Domain.Entities.Microbus Vehicle,
+            Domain.Entities.Route Route, Domain.Entities.Queue Queue);
+
+        private async Task<(GateEntry? Gate, ApiResponse? Error)> LockGateAsync(MicrobusQrPayload payload, Guid stationId)
+        {
+            // All scans lock in the same order as assignment, route changes and queue mutations.
+            var driver = await _unitOfWork.DriverRepository.LockByIdAsync(payload.DriverId);
+            if (driver is null)
+                return (null, ApiResponseFactory.BadRequest(_localizer["Queue_Invalid_QR"]));
+
+            var bus = await _microbusRepository.LockByIdAsync(payload.MicrobusId);
+            if (bus is null)
+                return (null, ApiResponseFactory.NotFound(_localizer["Queue_Microbus_Not_Found"]));
+
+            var assigned = await _routeRepository.GetByIdAsync(bus.RouteId);
+            if (assigned is null || assigned.FromStationId == assigned.ToStationId)
+                return (null, ApiResponseFactory.BadRequest(_localizer["InvalidRoute"]));
+
+            if (stationId != assigned.FromStationId && stationId != assigned.ToStationId)
+                return (null, ApiResponseFactory.BadRequest(_localizer["MicrobusInvalidStartStation"]));
+
+            var opposite = stationId == assigned.FromStationId ? assigned.ToStationId : assigned.FromStationId;
+            var route = await _routeRepository.LockByStationsAsync(stationId, opposite);
+            if (route is null)
+                return (null, ApiResponseFactory.BadRequest(_localizer["InvalidRoute"]));
+            if (route.FromStation is null || route.ToStation is null)
+                return (null, ApiResponseFactory.NotFound(_localizer["StationsNotFound"]));
+
+            var queue = await _queueRepository.LockByStationAndRouteAsync(stationId, route.Id);
+            if (queue is null)
+                return (null, ApiResponseFactory.BadRequest(_localizer["Queue_Not_Found"]));
+
+            return (new GateEntry(driver, bus, route, queue), null);
+        }
+
+        private static bool IsMatchingIncomingTrip(
+            Trip activeTrip,
+            Guid driverId,
+            Guid microbusId,
+            Guid arrivalStationId,
+            Guid expectedDepartureStationId)
+        {
+            return activeTrip.DriverId == driverId &&
+                activeTrip.MicrobusId == microbusId &&
+                activeTrip.Route != null &&
+                activeTrip.StationId == expectedDepartureStationId &&
+                activeTrip.Route.FromStationId == expectedDepartureStationId &&
+                activeTrip.Route.ToStationId == arrivalStationId;
         }
     }
 }
