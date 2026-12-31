@@ -22,6 +22,9 @@ namespace SmartMicrobus.Core.Services.Microbus
 
         public async Task<ApiResponse> GetPaginatedMicrobusesAsync(Guid stationId, MicrobusQuery query)
         {
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden("Invalid station.");
+
             var (microbuses, totalCount) = await _microbusRepository.GetFilteredMicrobusesAsync(stationId, query);
 
             var response = _mapper.Map<List<MicrobusListResponse>>(microbuses);
@@ -38,6 +41,9 @@ namespace SmartMicrobus.Core.Services.Microbus
         }
         public async Task<ApiResponse> GetMicrobusByIdAsync(Guid microbusId, Guid stationId)
         {
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden("Invalid station.");
+
             var microbus = await _microbusRepository.GetByIdWithDetailsAsync(microbusId, stationId);
 
             if (microbus is null)

@@ -8,6 +8,7 @@ using SmartMicrobus.Core.RepositoryContracts;
 using SmartMicrobus.Core.ServiceContracts.Driver;
 using SmartMicrobus.Core.ServiceContracts.Notification;
 using SmartMicrobus.Core.ServiceContracts.Route;
+using System.Security.Claims;
 
 namespace SmartMicrobus.Core.Services.Drivers
 {
@@ -106,17 +107,18 @@ namespace SmartMicrobus.Core.Services.Drivers
 
             _cache.Set(CacheKeyPrefix + trip.Id, location, cacheOptions);
             await _routeTrackingNotificationService.UpdateTripEtaAsync(trip.RouteId, trip.Id, totalEta);
-            await _locationBroadcastService.BroadcastDriverLocationAsync(driverId, routeDTO);
+            await _locationBroadcastService.BroadcastDriverLocationAsync(driverId, routeDTO,
+                trip.Route.FromStationId, trip.Route.ToStationId);
 
             return ApiResponseFactory.Success(_localizer["LocationUpdated"]);
         }
 
        
-        public async Task<ApiResponse> GetDriverLocationAsync(Guid driverId)
+        public async Task<ApiResponse> GetDriverLocationAsync(Guid driverId, ClaimsPrincipal caller)
         {
             var trip = await _tripRepository.GetTripByDriverIdAsync(driverId);
 
-            if (trip == null)
+            if (trip == null || !caller.CanTrackRoute(trip.Route.FromStationId, trip.Route.ToStationId))
                 return ApiResponseFactory.NotFound(_localizer["TripNotFound"]);
 
             var latitude = trip.StartLat ?? 0.0;

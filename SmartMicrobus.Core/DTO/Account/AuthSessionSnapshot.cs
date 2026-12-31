@@ -14,6 +14,10 @@ namespace SmartMicrobus.Core.DTO.Account
 
         public bool HasRole(string role) => Roles.Contains(role, StringComparer.OrdinalIgnoreCase);
 
+        // IsAccountEligible requires both assignments to agree for dual-role accounts.
+        public Guid? StationId => HasRole(nameof(UserRole.Manager)) ? ManagerStationId :
+            HasRole(nameof(UserRole.Staff)) ? StaffStationId : null;
+
         public bool IsAccountEligible(DateTimeOffset now) =>
             !IsDeleted && PhoneNumberConfirmed && !(LockoutEnd > now) &&
             (!HasRole(nameof(UserRole.Manager)) || ManagerStationId.GetValueOrDefault() != Guid.Empty) &&

@@ -36,6 +36,20 @@ We welcome contributions of all kinds from anyone. You don't have to be a senior
 4. For standalone runs, follow the [database setup and recovery instructions](README.md#3-database-setup-and-recovery).
 5. Access the Swagger UI at `http://127.0.0.1:5000/swagger` (or your configured `API_PORT`).
 
+### Station ownership on existing databases
+
+Before rollout, back up the database and verify the station assignments for each driver and vehicle. The `StationOwnership` migration leaves existing owners unset. Managers cannot access unmapped private records. New passenger reports require an assigned driver and vehicle with the same verified owner.
+
+Use this read-only check after migration to identify records requiring review.
+
+```sql
+SELECT 'Driver' AS RecordType, Id FROM dbo.Drivers WHERE StationId IS NULL
+UNION ALL SELECT 'Microbus', Id FROM dbo.Microbuses WHERE StationId IS NULL
+UNION ALL SELECT 'DriverReport', Id FROM dbo.DriverReports WHERE StationId IS NULL;
+```
+
+Use verified ownership records for drivers and vehicles. For a historical report, verify which station was responsible when the passenger submitted it. Neither route direction nor a current driver assignment establishes that history. Leave unresolved owners unset. Transfers must preserve the station recorded on existing reports and trips. Rollback stops if it would discard any assigned station. Recover from a verified backup in that case.
+
 ### Local verification
 
 Run these commands from the repository root with the .NET 10 SDK and PowerShell 7.3 or later. The tests use temporary files and require no SQL Server or service credentials.

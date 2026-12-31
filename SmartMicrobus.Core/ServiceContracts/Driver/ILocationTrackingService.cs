@@ -1,5 +1,6 @@
 using SmartMicrobus.Core.DTO.Common;
 using SmartMicrobus.Core.DTO.Driver;
+using System.Security.Claims;
 
 namespace SmartMicrobus.Core.ServiceContracts.Driver
 {
@@ -16,8 +17,6 @@ namespace SmartMicrobus.Core.ServiceContracts.Driver
         /// <summary>
         /// Retrieves the last known location of a driver.
         /// </summary>
-       Task<ApiResponse> GetDriverLocationAsync(Guid driverId);
-
-    
+        Task<ApiResponse> GetDriverLocationAsync(Guid driverId, ClaimsPrincipal caller);
     }
 }

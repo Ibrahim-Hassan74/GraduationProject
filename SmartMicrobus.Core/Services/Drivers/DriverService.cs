@@ -222,17 +222,23 @@ namespace SmartMicrobus.Core.Services.Drivers
 
         
 
-        public async Task<ApiResponse> GetDriverByPlateNumber(string plateNumber)
+        public async Task<ApiResponse> GetDriverByPlateNumber(string plateNumber, Guid stationId)
         {
-            var driver = await _driverRepository.GetDriverByPlateNumber(plateNumber);
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden("Invalid station.");
+
+            var driver = await _driverRepository.GetDriverByPlateNumber(plateNumber, stationId);
             if (driver == null)
                 return ApiResponseFactory.NotFound(_localizer["Driver_Not_Found_By_Plate"]);
             var driverInfo = _mapper.Map<DriverResponse>(driver);
             return ApiResponseFactory.Success(_localizer["Driver_Fetch_Success"], driverInfo);
         }
-        public async Task<ApiResponseWithData<DriverResponse>> GetDriverByLicenseAsync(string licenseNumber)
+        public async Task<ApiResponseWithData<DriverResponse>> GetDriverByLicenseAsync(string licenseNumber, Guid stationId)
         {
-            var driver = await _driverRepository.GetDriverByLicense(licenseNumber);
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden<DriverResponse>("Invalid station.");
+
+            var driver = await _driverRepository.GetDriverByLicense(licenseNumber, stationId);
             if (driver == null)
                 return ApiResponseFactory.NotFound<DriverResponse>(_localizer["Driver_Not_Found_By_License"]);
 
@@ -240,45 +246,17 @@ namespace SmartMicrobus.Core.Services.Drivers
             return ApiResponseFactory.Success(_localizer["Driver_Fetch_Success"], driverInfo);
         }
 
-        public async Task<ApiResponseWithData<DriverResponse>> GetDriverByIdAsync(Guid driverId)
+        public async Task<ApiResponseWithData<DriverResponse>> GetDriverByIdAsync(Guid driverId, Guid stationId)
         {
-            var driver = await _driverRepository.GetByIdAsync(driverId,
-                d => d.ApplicationUser,
-                d => d.Microbus!,
-                d => d.Microbus!.Route);
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden<DriverResponse>("Invalid station.");
+
+            var driver = await _driverRepository.GetByIdForStationAsync(driverId, stationId);
             if (driver == null)
                 return ApiResponseFactory.NotFound<DriverResponse>(_localizer["Driver_Not_Found_By_Id"]);
 
             var driverInfo = _mapper.Map<DriverResponse>(driver);
             return ApiResponseFactory.Success(_localizer["Driver_Fetch_Success"], driverInfo);
-        }
-
-        public async Task<ApiResponse> GetDriverHistoryAsync(Guid driverId, DriverHistoryRequest request)
-        {
-            if (!request.FromDate.HasValue && !request.ToDate.HasValue)
-            {
-                request.FromDate = DateTime.Today;
-                request.ToDate = DateTime.Today.AddDays(1);
-            }
-            else
-            {
-                request.FromDate = request.FromDate ?? DateTime.MinValue;
-                request.ToDate = request.ToDate ?? DateTime.MaxValue;
-            }
-
-            var tripsHistory = await _tripRepository.GetDriverTripsAsync(driverId, request);
-
-            if (tripsHistory == null || !tripsHistory.Trips.Any())
-                return ApiResponseFactory.NotFound(_localizer["NoTripsFoundForPeriod"]);
-
-            var history = _mapper.Map<List<TripHistoryDTO>>(tripsHistory.Trips);
-
-            var response = new DriverHistoryResponse(
-                tripsHistory.TotalAmount,
-                history,
-                tripsHistory.TotalCount);
-
-            return ApiResponseFactory.Success(_localizer["Driver_Fetch_Success"], response);
         }
     }
 }

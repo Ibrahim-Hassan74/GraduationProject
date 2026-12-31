@@ -222,20 +222,10 @@ namespace SmartMicrobus.Core.Services.Account
                 );
             }
 
-            var snapshot = await _unitOfWork.UserRepository.GetAuthSessionSnapshotAsync(user.Id);
-            if (snapshot is null || snapshot.AuthVersion != user.AuthVersion ||
-                !snapshot.IsAccountEligible(_timeProvider.GetUtcNow()))
-            {
-                return ApiResponseFactory.Forbidden(
-                    _localizer["Login_Not_Allowed"]
-                );
-            }
-
-            var jwtResponse = await _jwtService.CreateJwtToken(user, loginDTO.RememberMe) as ApiSuccessResponse;
-            if (jwtResponse is null)
-            {
-                return ApiResponseFactory.InternalServerError("Failed to generate authentication token.");
-            }
+            // Token issuance checks eligibility and takes all roles and station claims from the same live snapshot.
+            var issued = await _jwtService.CreateJwtToken(user, loginDTO.RememberMe);
+            if (issued is not ApiSuccessResponse jwtResponse)
+                return ApiResponseFactory.Forbidden(_localizer["Login_Not_Allowed"]);
 
             user.RefreshTokenHash = AuthTokenHelper.HashRefreshToken(jwtResponse.RefreshToken);
             user.RefreshTokenExpirationDateTime = jwtResponse.RefreshTokenExpirationDateTime;
@@ -472,11 +462,9 @@ namespace SmartMicrobus.Core.Services.Account
             bool rememberMe =
                 bool.TryParse(principal.FindFirst(CustomClaims.RememberMe)?.Value, out var rm) && rm;
 
-            var authResponse = await _jwtService.CreateJwtToken(user, rememberMe) as ApiSuccessResponse;
-            if (authResponse is null)
-            {
-                return ApiResponseFactory.InternalServerError("Failed to generate authentication token.");
-            }
+            var issued = await _jwtService.CreateJwtToken(user, rememberMe);
+            if (issued is not ApiSuccessResponse authResponse)
+                return issued;
 
             var newRefreshTokenHash = AuthTokenHelper.HashRefreshToken(authResponse.RefreshToken);
 

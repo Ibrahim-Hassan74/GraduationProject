@@ -18,6 +18,7 @@ using SmartMicrobus.Core.Domain.IdentityEntities;
 using SmartMicrobus.Core.DTO.Common;
 using SmartMicrobus.Core.Enums;
 using SmartMicrobus.Core.ServiceContracts.Common;
+using SmartMicrobus.Core.ServiceContracts.Route;
 using SmartMicrobus.Infrastructure;
 using SmartMicrobus.Infrastructure.Data;
 using System.Net;
@@ -37,7 +38,8 @@ internal sealed class AuthHost : IAsyncDisposable
     public HttpClient Client { get; } = new();
     public ScenarioClock Clock { get; } = new();
 
-    public AuthHost(SqlServerFixture server, IInterceptor? interceptor = null, ICustomWhatsAppService? messages = null)
+    public AuthHost(SqlServerFixture server, IInterceptor? interceptor = null,
+        ICustomWhatsAppService? messages = null, IOsrmRouteService? routing = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
@@ -71,6 +73,8 @@ internal sealed class AuthHost : IAsyncDisposable
         builder.Services.ConfigureCore(builder.Configuration);
         if (messages != null)
             builder.Services.AddSingleton(messages);
+        if (routing != null)
+            builder.Services.AddSingleton(routing);
         builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
         _app = builder.Build();
         _app.UseExceptionHandlingMiddleware();

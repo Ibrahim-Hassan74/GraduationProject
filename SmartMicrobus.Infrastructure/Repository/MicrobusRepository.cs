@@ -4,8 +4,6 @@ using SmartMicrobus.Core.DTO.Microbus;
 using SmartMicrobus.Core.Enums;
 using SmartMicrobus.Core.RepositoryContracts;
 using SmartMicrobus.Infrastructure.Data;
-using System.Linq.Expressions;
-using SmartMicrobus.Core.DTO.Microbus;
 
 namespace SmartMicrobus.Infrastructure.Repository
 {
@@ -29,55 +27,78 @@ namespace SmartMicrobus.Infrastructure.Repository
             return await _context.Microbuses.AnyAsync(m => m.RouteId == routeId);
         }
 
-        public Task<List<Microbus>> GetActiveMicrobusesByStationAsync(Guid stationId)
-        {
-            return _context.Microbuses
-                .Include(x => x.Route)
-                .Include(x => x.Driver)
-                    .ThenInclude(d => d.ApplicationUser)
-                .Where(m => m.Route.FromStationId == stationId && m.IsActive)
-                .ToListAsync();
-        }
-
-        public async Task<List<Microbus>> GetAllStationMicrobusesAsync(Guid stationId)
+        public async Task<bool> IsDriverAssignedToOtherMicrobusAsync(Guid driverId, Guid excludeMicrobusId)
         {
             return await _context.Microbuses
-                .Include(x => x.Route)
-                .Include(x => x.Driver)
-                    .ThenInclude(d => d.ApplicationUser)
-                .Where(m => m.Route.FromStationId == stationId)
-                .ToListAsync();
+                .AsNoTracking()
+                .AnyAsync(m => m.DriverId == driverId && m.Id != excludeMicrobusId);
         }
+
+        public Task<List<Microbus>> GetActiveMicrobusesByStationAsync(Guid stationId) =>
+            StationMicrobuses(stationId).Where(m => m.IsActive).ToListAsync();
+
+        public Task<List<Microbus>> GetAllStationMicrobusesAsync(Guid stationId) =>
+            StationMicrobuses(stationId).ToListAsync();
+
+        private IQueryable<Microbus> StationMicrobuses(Guid stationId) =>
+            _context.Microbuses.AsNoTracking()
+                .Where(m => stationId != Guid.Empty && m.StationId == stationId);
 
         public async Task<Microbus?> GetByQrCodeAsync(string qrCode)
         {
             return await _context.Microbuses
                 .Include(x => x.Route)
                 .Include(x => x.Driver)
-                    .ThenInclude(d => d.ApplicationUser)
+                    .ThenInclude(d => d!.ApplicationUser)
                 .FirstOrDefaultAsync(x => x.QrCode == qrCode);
         }
-        public async Task<Driver?> GetDriverAsync(string plateNumber)
-        {
-            plateNumber = plateNumber.Trim().ToLower();
 
-            return await _context.Microbuses
-                .Where(m => m.PlateNumber != null && m.PlateNumber.ToLower() == plateNumber)
-                .Select(m => m.Driver)
-                .FirstOrDefaultAsync();
+        public async Task<ReportTargetResolution> ResolveReportTargetByPlateAsync(string plateNumber)
+        {
+            if (string.IsNullOrWhiteSpace(plateNumber))
+                return ReportTargetResolution.NotFound();
+
+            var normalizedPlate = plateNumber.Trim().ToLower();
+
+            var matches = await _context.Microbuses
+                .AsNoTracking()
+                .Include(m => m.Driver)
+                .Where(m => m.PlateNumber != null && m.PlateNumber.Trim().ToLower() == normalizedPlate)
+                .Take(2)
+                .ToListAsync();
+
+            if (matches.Count == 0)
+                return ReportTargetResolution.NotFound();
+
+            if (matches.Count > 1)
+                return ReportTargetResolution.Ambiguous();
+
+            var microbus = matches[0];
+            if (microbus.DriverId is null || microbus.Driver is null)
+                return ReportTargetResolution.NotFound();
+
+            if (!microbus.StationId.HasValue || microbus.StationId.Value == Guid.Empty ||
+                !microbus.Driver.StationId.HasValue || microbus.Driver.StationId.Value == Guid.Empty ||
+                microbus.StationId.Value != microbus.Driver.StationId.Value)
+            {
+                return ReportTargetResolution.Ambiguous();
+            }
+
+            return ReportTargetResolution.Found(
+                microbus.Driver.Id,
+                microbus.StationId.Value,
+                microbus.PlateNumber.Trim());
         }
+
         public async Task<(IEnumerable<Microbus> Microbuses, int TotalCount)> GetFilteredMicrobusesAsync(Guid stationId, MicrobusQuery filter)
         {
-            IQueryable<Microbus> query = _context.Microbuses
-                .Include(m => m.Driver)
-                    .ThenInclude(d => d.ApplicationUser)
-                .Include(m => m.Route)
-                .AsQueryable();
+            if (stationId == Guid.Empty)
+                return (Enumerable.Empty<Microbus>(), 0);
 
-            // Manager Station Filter
-            query = query.Where(m =>
-                m.Route.FromStationId == stationId ||
-                m.Route.ToStationId == stationId);
+            IQueryable<Microbus> query = StationMicrobuses(stationId)
+                .Include(m => m.Driver)
+                    .ThenInclude(d => d!.ApplicationUser)
+                .Include(m => m.Route);
 
             // Search
             if (!string.IsNullOrWhiteSpace(filter.SearchString))
@@ -93,6 +114,7 @@ namespace SmartMicrobus.Infrastructure.Repository
                     MicrobusSearchBy.DriverName =>
                         query.Where(m =>
                             m.Driver != null &&
+                            m.Driver.StationId == stationId &&
                             m.Driver.ApplicationUser.DisplayName
                                 .ToLower()
                                 .Contains(search)),
@@ -122,15 +144,18 @@ namespace SmartMicrobus.Infrastructure.Repository
                 query = query.Where(x => x.RouteId == filter.RouteId);
 
             if (filter.DriverId.HasValue)
-                query = query.Where(x => x.DriverId == filter.DriverId);
+                query = query.Where(x =>
+                    x.DriverId == filter.DriverId &&
+                    x.Driver != null &&
+                    x.Driver.StationId == stationId);
 
             // Sorting
             query = filter.SortBy switch
             {
                 MicrobusSortBy.DriverName =>
                     filter.OrderOptions == SortOrderOptions.ASC
-                        ? query.OrderBy(x => x.Driver!.ApplicationUser.DisplayName)
-                        : query.OrderByDescending(x => x.Driver!.ApplicationUser.DisplayName),
+                        ? query.OrderBy(x => x.Driver != null && x.Driver.StationId == stationId ? x.Driver.ApplicationUser.DisplayName : null)
+                        : query.OrderByDescending(x => x.Driver != null && x.Driver.StationId == stationId ? x.Driver.ApplicationUser.DisplayName : null),
 
                 MicrobusSortBy.PassengerCount =>
                     filter.OrderOptions == SortOrderOptions.ASC
@@ -159,25 +184,46 @@ namespace SmartMicrobus.Infrastructure.Repository
             };
 
             var totalCount = await query.CountAsync();
+            var pageNumber = filter.PageNumber < 1 ? 1 : filter.PageNumber;
+            var pageSize = filter.PageSize < 1 ? 10 : filter.PageSize;
 
             var microbuses = await query
-                .Skip((filter.PageNumber - 1) * filter.PageSize)
-                .Take(filter.PageSize)
+                .Skip((pageNumber - 1) * pageSize)
+                .Take(pageSize)
                 .ToListAsync();
+
+            foreach (var microbus in microbuses)
+            {
+                SanitizeRelatedDriver(microbus, stationId);
+            }
 
             return (microbuses, totalCount);
         }
 
         public async Task<Microbus?> GetByIdWithDetailsAsync(Guid microbusId, Guid stationId)
         {
-            return await _context.Microbuses
+            if (microbusId == Guid.Empty || stationId == Guid.Empty)
+                return null;
+
+            var microbus = await StationMicrobuses(stationId)
                 .Include(m => m.Driver)
-                    .ThenInclude(d => d.ApplicationUser)
+                    .ThenInclude(d => d!.ApplicationUser)
                 .Include(m => m.Route)
-                .FirstOrDefaultAsync(m =>
-                    m.Id == microbusId &&
-                    (m.Route.FromStationId == stationId ||
-                     m.Route.ToStationId == stationId));
+                .FirstOrDefaultAsync(m => m.Id == microbusId);
+
+            return microbus is null ? null : SanitizeRelatedDriver(microbus, stationId);
+        }
+
+        private static Microbus SanitizeRelatedDriver(Microbus microbus, Guid stationId)
+        {
+            if (microbus.Driver?.StationId != stationId)
+            {
+                microbus.Driver = null;
+                microbus.DriverId = null;
+                microbus.QrCode = null;
+            }
+
+            return microbus;
         }
     }
 }

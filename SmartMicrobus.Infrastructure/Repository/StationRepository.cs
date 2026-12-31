@@ -37,6 +37,9 @@ namespace SmartMicrobus.Infrastructure.Repository
 
         public async Task<StationDashboardDTO> GetDashboardStatsAsync(Guid stationId)
         {
+            if (stationId == Guid.Empty)
+                return new StationDashboardDTO();
+
             var todayStart = DateTimeOffset.UtcNow.Date;
             var todayEnd = todayStart.AddDays(1);
 

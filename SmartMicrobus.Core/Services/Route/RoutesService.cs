@@ -115,24 +115,25 @@ namespace SmartMicrobus.Core.Services.Route
             return ApiResponseFactory.Success("Route added successfully.");
         }
 
-        public async Task<ApiResponse> UpdateRouteAsync(RouteUpdateRequest routeUpdateRequest)
+        public async Task<ApiResponse> UpdateRouteAsync(RouteUpdateRequest routeUpdateRequest, Guid stationId)
         {
             if (routeUpdateRequest is null)
             {
                 return ApiResponseFactory.Failure("Route data is required.", 404);
             }
 
-            var route = await _routeRepository.GetByIdAsync(routeUpdateRequest.RouteId);
-            if (route == null)
+            var updated = false;
+            await _unitOfWork.ExecuteInTransactionAsync(async () =>
             {
-                return ApiResponseFactory.Failure("Route not found.", 404);
-            }
+                var route = await _routeRepository.LockByIdAsync(routeUpdateRequest.RouteId);
+                if (route is null || stationId == Guid.Empty || route.FromStationId != stationId)
+                    return;
 
-            _mapper.Map(routeUpdateRequest, route);
-            await _routeRepository.UpdateAsync(route);
-            await _unitOfWork.CompleteAsync();
-
-            return ApiResponseFactory.Success("Route updated successfully.");
+                _mapper.Map(routeUpdateRequest, route);
+                updated = true;
+            });
+            return updated ? ApiResponseFactory.Success("Route updated successfully.")
+                : ApiResponseFactory.NotFound("Route not found.");
         }
         public async Task<ApiResponse> GetAllRoutesAsync()
         {
@@ -244,7 +245,7 @@ namespace SmartMicrobus.Core.Services.Route
             return ApiResponseFactory.Success(_localizer["RouteSummaryRetrieved"], summary);
         }
 
-        public async Task<ApiResponse> DeleteRouteAsync(Guid routeId)
+        public async Task<ApiResponse> DeleteRouteAsync(Guid routeId, Guid stationId)
         {
             if (routeId == Guid.Empty)
             {
@@ -260,7 +261,7 @@ namespace SmartMicrobus.Core.Services.Route
                     _unitOfWork.ClearTracker();
 
                     var route = await _routeRepository.LockByIdAsync(routeId);
-                    if (route is null)
+                    if (route is null || stationId == Guid.Empty || route.FromStationId != stationId)
                     {
                         failureResponse = ApiResponseFactory.NotFound("Route not found.");
                         return;
@@ -300,11 +301,9 @@ namespace SmartMicrobus.Core.Services.Route
         {
             var result = await _routeRepository.GetByIdAsync(routeId);
 
-            if (result == null)
+            if (result == null || stationId == Guid.Empty ||
+                (stationId != result.FromStationId && stationId != result.ToStationId))
                 return ApiResponseFactory.NotFound("Route not found.");
-
-            if(stationId != result.FromStationId)
-                return ApiResponseFactory.Unauthorized("You are not authorized to access this route.");
 
             var response = _mapper.Map<RouteDetails>(result);
 

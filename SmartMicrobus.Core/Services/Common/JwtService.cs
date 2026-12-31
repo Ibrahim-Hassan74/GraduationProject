@@ -1,5 +1,4 @@
-﻿using Microsoft.AspNetCore.Identity;
-using Microsoft.Extensions.Configuration;
+﻿using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Localization;
 using Microsoft.IdentityModel.Tokens;
 using SmartMicrobus.Core.Domain.IdentityEntities;
@@ -20,20 +19,17 @@ namespace SmartMicrobus.Core.Services.Common
     public class JwtService : IJwtService
     {
         private readonly IConfiguration _configuration;
-        private readonly UserManager<ApplicationUser> _userManager;
         private readonly IStringLocalizer<JwtService> _localizer;
         private readonly IUnitOfWork _unitOfWork;
         private readonly TimeProvider _timeProvider;
 
         public JwtService(
             IConfiguration configuration,
-            UserManager<ApplicationUser> userManager,
             IStringLocalizer<JwtService> localizer,
             IUnitOfWork unitOfWork,
             TimeProvider? timeProvider = null)
         {
             _configuration = configuration;
-            _userManager = userManager;
             _localizer = localizer;
             _unitOfWork = unitOfWork;
             _timeProvider = timeProvider ?? TimeProvider.System;
@@ -81,30 +77,19 @@ namespace SmartMicrobus.Core.Services.Common
                 }
             }
 
-            var roles = await _userManager.GetRolesAsync(user);
-            foreach (var role in roles)
-            {
+            var account = await _unitOfWork.UserRepository.GetAuthSessionSnapshotAsync(user.Id);
+            if (account is null || account.AuthVersion != user.AuthVersion || !account.IsAccountEligible(now))
+                return ApiResponseFactory.Unauthorized(_localizer["Token_Invalid"]);
+
+            foreach (var role in account.Roles)
                 claims.Add(new Claim(ClaimTypes.Role, role));
-            }
 
-            if (roles.Any(r => string.Equals(r, UserRole.Staff.ToString(), StringComparison.OrdinalIgnoreCase)))
+            if (account.StationId is Guid stationId)
             {
-                var staff = await _unitOfWork.StaffRepository.GetStaffByUserId(user.Id);
-
-                if (staff != null)
-                {
-                    claims.Add(new Claim(CustomClaims.StationId, staff.StationId.ToString()));
-                }
-            }
-
-            if (roles.Any(r => string.Equals(r, UserRole.Manager.ToString(), StringComparison.OrdinalIgnoreCase)))
-            {
-                var manager = await _unitOfWork.ManagerRepository.GetByIdAsync(user.Id);
-
-                if (manager != null)
-                {
-                    claims.Add(new Claim(CustomClaims.ManagerStationId, manager.StationId.ToString()));
-                }
+                claims.Add(new Claim(CustomClaims.StationId, stationId.ToString()));
+                // Keep existing manager clients working during the station_id rollout.
+                if (account.HasRole(nameof(UserRole.Manager)))
+                    claims.Add(new Claim(CustomClaims.ManagerStationId, stationId.ToString()));
             }
 
             var key = _configuration["Jwt:Key"];

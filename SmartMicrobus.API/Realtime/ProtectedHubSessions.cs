@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.SignalR;
 using SmartMicrobus.Core.ServiceContracts.Common;
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Security.Claims;
 
 namespace SmartMicrobus.API.Realtime;
 
@@ -69,7 +70,8 @@ public sealed class ProtectedHubSessions(
     }
 
     /// <summary>Checks each subscriber's current account before sending a private event.</summary>
-    public async Task SendAsync<THub>(IHubContext<THub> hub, string group, string method, object payload)
+    public async Task SendAsync<THub>(IHubContext<THub> hub, string group, string method, object payload,
+        Func<ClaimsPrincipal, bool>? canReceive = null)
         where THub : Hub
     {
         foreach (var session in _connections.Values)
@@ -77,7 +79,8 @@ public sealed class ProtectedHubSessions(
             if (session.Hub != typeof(THub) || !session.Groups.ContainsKey(group))
                 continue;
 
-            if (await ValidateAsync(session) && session.Groups.ContainsKey(group))
+            if (await ValidateAsync(session) && session.Groups.ContainsKey(group) &&
+                (canReceive is null || canReceive(session.Caller.User!)))
                 await hub.Clients.Client(session.Caller.ConnectionId).SendAsync(method, payload);
         }
     }

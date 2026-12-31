@@ -1,9 +1,14 @@
 using SmartMicrobus.Core.Domain.Entities;
 using SmartMicrobus.Core.DTO.Driver;
 using SmartMicrobus.Core.DTO.Trip;
+using SmartMicrobus.Core.Enums;
 
 namespace SmartMicrobus.Core.RepositoryContracts
 {
+    public sealed record StationTripExport(
+        Guid Id, string? DriverName, string? PlateNumber, string? Origin, string? Destination,
+        DateTimeOffset StartedAt, DateTimeOffset? EndedAt, double DistanceKm, decimal TotalAmount, TripStatus Status);
+
     public sealed record DueTripSnapshot(
         Guid TripId,
         Guid DriverId,
@@ -44,10 +49,11 @@ namespace SmartMicrobus.Core.RepositoryContracts
             DateTimeOffset expectedExpiresAt);
         Task<List<(Guid TripId, DateTimeOffset ExpectedEndAt)>> GetStartedTripsMissingScheduleAsync(DateTimeOffset now);
         Task<TripHistoryResponse> GetDriverTripsAsync(Guid driverId, DriverHistoryRequest request);
+        Task<TripHistoryResponse> GetDriverTripsForStationAsync(Guid driverId, Guid stationId, DriverHistoryRequest request);
         Task<List<Trip>> GetMicrobusesOnTheWayAsync(Guid routeId);
         Task<int> GetMicrobusesOnTheWayCountAsync(Guid routeId);
         Task<List<Trip>> GetStationTripsAsync(Guid routeId, Guid stationId);
         Task<Trip?> GetTripByDriverIdAsync(Guid driverId);
-        Task<List<Trip>> GetTripsByStationAndDateAsync(Guid stationId, DateTimeOffset startDate, DateTimeOffset endDate);
+        Task<List<StationTripExport>> GetTripsByStationAndDateAsync(Guid stationId, DateTimeOffset startDate, DateTimeOffset endDate);
     }
 }

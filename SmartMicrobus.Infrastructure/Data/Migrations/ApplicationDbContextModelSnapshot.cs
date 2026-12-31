@@ -136,7 +136,13 @@ namespace SmartMicrobus.Infrastructure.Data.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("nvarchar(50)");
 
+                    b.Property<Guid?>("StationId")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uniqueidentifier");
+
                     b.HasKey("Id");
+
+                    b.HasIndex("StationId");
 
                     b.ToTable("Drivers");
                 });
@@ -225,6 +231,10 @@ namespace SmartMicrobus.Infrastructure.Data.Migrations
                     b.Property<DateTimeOffset?>("ResolvedAt")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<Guid?>("StationId")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<int>("Status")
                         .HasColumnType("int");
 
@@ -233,6 +243,8 @@ namespace SmartMicrobus.Infrastructure.Data.Migrations
                     b.HasIndex("DriverId");
 
                     b.HasIndex("PassengerId");
+
+                    b.HasIndex("StationId");
 
                     b.ToTable("DriverReports");
                 });
@@ -329,6 +341,10 @@ namespace SmartMicrobus.Infrastructure.Data.Migrations
                     b.Property<Guid>("RouteId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<Guid?>("StationId")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uniqueidentifier");
+
                     b.HasKey("Id");
 
                     b.HasIndex("DriverId")
@@ -339,6 +355,8 @@ namespace SmartMicrobus.Infrastructure.Data.Migrations
                         .IsUnique();
 
                     b.HasIndex("RouteId");
+
+                    b.HasIndex("StationId");
 
                     b.ToTable("Microbuses");
                 });
@@ -877,6 +895,11 @@ namespace SmartMicrobus.Infrastructure.Data.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("SmartMicrobus.Core.Domain.Entities.Station", null)
+                        .WithMany()
+                        .HasForeignKey("StationId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("ApplicationUser");
                 });
 
@@ -902,6 +925,11 @@ namespace SmartMicrobus.Infrastructure.Data.Migrations
                         .HasForeignKey("PassengerId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.HasOne("SmartMicrobus.Core.Domain.Entities.Station", null)
+                        .WithMany()
+                        .HasForeignKey("StationId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("Driver");
 
@@ -977,6 +1005,11 @@ namespace SmartMicrobus.Infrastructure.Data.Migrations
                         .HasForeignKey("RouteId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.HasOne("SmartMicrobus.Core.Domain.Entities.Station", null)
+                        .WithMany()
+                        .HasForeignKey("StationId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("Driver");
 

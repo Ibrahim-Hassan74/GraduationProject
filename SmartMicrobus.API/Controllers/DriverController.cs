@@ -1,6 +1,5 @@
 ﻿using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using SmartMicrobus.API.Filters;
 using SmartMicrobus.Core.DTO.Common;
 using SmartMicrobus.Core.DTO.Driver;
 using SmartMicrobus.Core.DTO.Route;
@@ -19,7 +18,10 @@ namespace SmartMicrobus.API.Controllers
         [HttpGet("{driverId}")]
         public async Task<IActionResult> GetDriverById([FromRoute] Guid driverId)
         {
-            var response = await driverService.GetDriverByIdAsync(driverId);
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
+
+            var response = await driverService.GetDriverByIdAsync(driverId, stationId);
             if (!response.Success)
                 return ToActionResult(response);
 
@@ -30,7 +32,10 @@ namespace SmartMicrobus.API.Controllers
         [HttpGet("license/{licenseNumber}")]
         public async Task<IActionResult> GetDriverByLicense([FromRoute] string licenseNumber)
         {
-            var response = await driverService.GetDriverByLicenseAsync(licenseNumber);
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
+
+            var response = await driverService.GetDriverByLicenseAsync(licenseNumber, stationId);
             if (!response.Success)
                 return ToActionResult(response);
 
@@ -108,17 +113,20 @@ namespace SmartMicrobus.API.Controllers
         }
 
 
+        [Authorize(Roles = $"{nameof(UserRole.Manager)}")]
         [HttpGet("get-by-plate-number")]
-        [AllowAnonymous]
         public async Task<IActionResult> GetDriverByPlateNumber([FromQuery] string plateNumber)
         {
-            var response = await driverService.GetDriverByPlateNumber(plateNumber);
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
+
+            var response = await driverService.GetDriverByPlateNumber(plateNumber, stationId);
             if (!response.Success)
                 return ToActionResult(response);
 
             if (response is ApiResponseWithData<DriverResponse> result)
                 return Ok(result.Data);
-                
+
             return Ok();
         }
 
@@ -146,11 +154,10 @@ namespace SmartMicrobus.API.Controllers
         }
 
         [HttpGet("location/{driverId}")]
-        [AllowAnonymous]
-        [TypeFilter(typeof(CustomAuthorizeFilter))]
+        [Authorize(Roles = $"{nameof(UserRole.Passenger)},{nameof(UserRole.Manager)},{nameof(UserRole.Admin)}")]
         public async Task<IActionResult> GetDriverLocation(Guid driverId)
         {
-            var response = await locationTrackingService.GetDriverLocationAsync(driverId);
+            var response = await locationTrackingService.GetDriverLocationAsync(driverId, User);
 
             if (!response.Success)
             {

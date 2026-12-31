@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using SmartMicrobus.Core.DTO.Common;
 using SmartMicrobus.Core.DTO.Microbus;
 using SmartMicrobus.Core.Enums;
+using SmartMicrobus.Core.Helper;
 using SmartMicrobus.Core.ServiceContracts.Microbus;
 using SmartMicrobus.Core.Services.Manager;
 
@@ -21,8 +22,8 @@ namespace SmartMicrobus.API.Controllers
         [HttpGet]
         public async Task<IActionResult> GetMicrobuses([FromQuery] MicrobusQuery query)
         {
-            var stationId = Guid.Parse(
-                User.FindFirst("StationId")!.Value);
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
 
             var result = await _microbusService.GetPaginatedMicrobusesAsync(stationId, query);
 
@@ -37,8 +38,8 @@ namespace SmartMicrobus.API.Controllers
         [HttpGet("{id:guid}")]
         public async Task<IActionResult> GetMicrobusById(Guid id)
         {
-            var stationId = Guid.Parse(
-                User.FindFirst("StationId")!.Value);
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
 
             var result = await _microbusService.GetMicrobusByIdAsync(id, stationId);
 

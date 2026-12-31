@@ -16,5 +16,7 @@ namespace SmartMicrobus.Core.ServiceContracts.Driver
         Task ReconcileTripSchedulesAsync();
 
         Task<ApiResponse> GetDriverHistoryAsync(Guid driverId, DriverHistoryRequest request);
+
+        Task<ApiResponse> GetDriverHistoryForStationAsync(Guid driverId, Guid stationId, DriverHistoryRequest request);
     }
 }

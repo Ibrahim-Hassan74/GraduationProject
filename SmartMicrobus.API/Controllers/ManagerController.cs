@@ -52,25 +52,20 @@ namespace SmartMicrobus.API.Controllers
         {
             if (!Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) || id == Guid.Empty)
                 return null;
-            Guid? station = null;
-            foreach (var claim in User.Claims.Where(c => c.Type is "StationId" or CustomClaims.StationId))
-            {
-                if (!Guid.TryParse(claim.Value, out var value) || value == Guid.Empty ||
-                    (station.HasValue && station != value))
-                    return null;
-                station = value;
-            }
-            return station is Guid stationId ? new ReviewingManager(id, stationId) : null;
+            return User.TryGetStationId(out var stationId) ? new ReviewingManager(id, stationId) : null;
         }
 
         [HttpPost]
         [Route("add-driver")]
         public async Task<IActionResult> AddDriver([FromBody] DriverAddRequest driverAddRequest)
         {
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
+
             if (driverAddRequest == null)
                 return BadRequest("driver data cannot be empty");
 
-            var result = await managerService.AddDriverAsync(driverAddRequest);
+            var result = await managerService.AddDriverAsync(driverAddRequest, stationId);
 
             if (result is null)
                 return BadRequest("failed to add driver");
@@ -82,66 +77,69 @@ namespace SmartMicrobus.API.Controllers
         [Route("add-microbus")]
         public async Task<IActionResult> AddMicrobus([FromBody] MicrobusAddRequest microbusAddRequest)
         {
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
+
             if (microbusAddRequest == null)
                 return BadRequest("microbus data cannot be empty");
 
-            var result = await managerService.AddMicrobusAsync(microbusAddRequest);
+            var result = await managerService.AddMicrobusAsync(microbusAddRequest, stationId);
 
             if (result is null)
                 return BadRequest("failed to add microbus");
 
-            return Ok(result);
+            return ToActionResult(result);
         }
 
         [HttpPut]
         [Route("update-microbus/{microbusId}")]
         public async Task<IActionResult> UpdateMicrobus([FromRoute] Guid microbusId, [FromBody] MicrobusUpdateRequest microbusUpdateRequest)
         {
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
+
             if (microbusUpdateRequest == null)
                 return BadRequest("microbus data cannot be empty");
 
-            var result = await managerService.UpdateMicrobusAsync(microbusId, microbusUpdateRequest);
+            var result = await managerService.UpdateMicrobusAsync(microbusId, microbusUpdateRequest, stationId);
 
-            if (!result.Success)
-                return ToActionResult(result);
-
-            return Ok(result);
+            return ToActionResult(result);
         }
 
         [HttpDelete]
         [Route("delete-microbus/{microbusId}")]
         public async Task<IActionResult> DeleteMicrobus([FromRoute] Guid microbusId)
         {
-            var result = await managerService.DeleteMicrobusAsync(microbusId);
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
 
-            if (!result.Success)
-                return ToActionResult(result);
+            var result = await managerService.DeleteMicrobusAsync(microbusId, stationId);
 
-            return Ok(result);
+            return ToActionResult(result);
         }
 
         [HttpPost]
         [Route("assign-driver-microbus")]
         public async Task<IActionResult> AssignDriverToMicrobus([FromBody] DriverAssignRequest driverAssignRequest)
         {
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
+
             if (driverAssignRequest == null)
                 return BadRequest("assignment data cannot be empty");
 
-            var result = await managerService.AssignDriverToMicrobusAsync(driverAssignRequest);
+            var result = await managerService.AssignDriverToMicrobusAsync(driverAssignRequest, stationId);
 
             if (result is null)
                 return BadRequest("failed to assign driver");
 
-            return Ok(result);
+            return ToActionResult(result);
         }
         [HttpGet("dashboard/overview")]
         public async Task<IActionResult> GetDashboard()
         {
-            var stationString = User.FindFirst("StationId")?.Value;
-            if (string.IsNullOrEmpty(stationString) || !Guid.TryParse(stationString, out Guid stationId))
-            {
-                return Unauthorized(new { Message = "User ID not found or invalid." });
-            }
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
 
             var result = await managerService.GetStationDashboardAsync(stationId);
 
@@ -157,11 +155,8 @@ namespace SmartMicrobus.API.Controllers
         [Route("export-station-data")]
         public async Task<IActionResult> ExportStationData([FromQuery] DateTimeOffset startDate, [FromQuery] DateTimeOffset endDate)
         {
-            var stationString = User.FindFirst("StationId")?.Value;
-            if (string.IsNullOrEmpty(stationString) || !Guid.TryParse(stationString, out Guid stationId))
-            {
-                return Unauthorized(new { Message = "User ID not found or invalid." });
-            }
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
 
             var response = await managerService.ExportStationDataExcelAsync(stationId, startDate, endDate);
 
@@ -171,12 +166,14 @@ namespace SmartMicrobus.API.Controllers
             }
 
             var fileName = $"StationData_{startDate:yyyyMMdd}_{endDate:yyyyMMdd}.xlsx";
-            return File(response.Data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
+            return File(response.Data!, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
         }
         [HttpPost("check-in")]
         public async Task<IActionResult> CheckInAtGate([FromBody] CheckInRequest request)
         {
-            var stationId = Guid.Parse(User.FindFirst("StationId")?.Value);
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
+
             var response = await staffService.CheckInAtGateAsync(request.QrCode, stationId);
             return ToActionResult(response);
         }
@@ -187,11 +184,8 @@ namespace SmartMicrobus.API.Controllers
         [Route("export-station-drivers")]
         public async Task<IActionResult> ExportStationDrivers()
         {
-            var stationString = User.FindFirst("StationId")?.Value;
-            if (string.IsNullOrEmpty(stationString) || !Guid.TryParse(stationString, out Guid stationId))
-            {
-                return Unauthorized(new { Message = "User ID not found or invalid." });
-            }
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
 
             var response = await managerService.ExportStationDriversExcelAsync(stationId);
 
@@ -201,18 +195,15 @@ namespace SmartMicrobus.API.Controllers
             }
 
             var fileName = $"StationDrivers_{DateTime.UtcNow:yyyyMMdd_HHmm}.xlsx";
-            return File(response.Data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
+            return File(response.Data!, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
         }
 
         [HttpGet]
         [Route("export-station-routes")]
         public async Task<IActionResult> ExportStationRoutes()
         {
-            var stationString = User.FindFirst("StationId")?.Value;
-            if (string.IsNullOrEmpty(stationString) || !Guid.TryParse(stationString, out Guid stationId))
-            {
-                return Unauthorized(new { Message = "User ID not found or invalid." });
-            }
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
 
             var response = await managerService.ExportStationRoutesExcelAsync(stationId);
 
@@ -222,18 +213,15 @@ namespace SmartMicrobus.API.Controllers
             }
 
             var fileName = $"StationRoutes_{DateTime.UtcNow:yyyyMMdd_HHmm}.xlsx";
-            return File(response.Data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
+            return File(response.Data!, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
         }
 
         [HttpGet]
         [Route("export-station-microbuses")]
         public async Task<IActionResult> ExportMicrobuses()
         {
-            var stationString = User.FindFirst("StationId")?.Value;
-            if (string.IsNullOrEmpty(stationString) || !Guid.TryParse(stationString, out Guid stationId))
-            {
-                return Unauthorized(new { Message = "User ID not found or invalid." });
-            }
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
 
             var response = await managerService.ExportMicrobusesExcelAsync(stationId);
 
@@ -243,18 +231,15 @@ namespace SmartMicrobus.API.Controllers
             }
 
             var fileName = $"Microbuses_{DateTime.UtcNow:yyyyMMdd_HHmm}.xlsx";
-            return File(response.Data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
+            return File(response.Data!, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
         }
 
         [HttpGet]
         [Route("export-reports")]
         public async Task<IActionResult> ExportReports([FromQuery] GetReportsQuery query)
         {
-            var stationIdValue = User.FindFirst("StationId")?.Value;
-            if (string.IsNullOrEmpty(stationIdValue) || !Guid.TryParse(stationIdValue, out Guid stationId))
-            {
-                return Unauthorized(new { Message = "Station ID not found or invalid." });
-            }
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
 
             var response = await managerService.ExportReportsExcelAsync(query, stationId);
             if (!response.Success)
@@ -262,7 +247,7 @@ namespace SmartMicrobus.API.Controllers
                 return ToActionResult(response);
             }
 
-            var fileContent = ((ApiResponseWithData<byte[]>)response).Data;
+            var fileContent = response.Data!;
             return File(fileContent, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", $"Reports_Export_{DateTime.Now:yyyyMMddHHmmss}.xlsx");
         }
 
@@ -270,11 +255,8 @@ namespace SmartMicrobus.API.Controllers
         //[Route("station-microbuses")]
         //public async Task<IActionResult> GetPaginatedStationMicrobuses([FromQuery] MicrobusQuery query)
         //{
-        //    var stationIdValue = User.FindFirst("StationId")?.Value;
-        //    if (string.IsNullOrEmpty(stationIdValue) || !Guid.TryParse(stationIdValue, out Guid stationId))
-        //    {
-        //        return Unauthorized(new { Message = "Station ID not found or invalid." });
-        //    }
+        //    if (!User.TryGetStationId(out var stationId))
+        //        return Forbid();
 
         //    var response = await managerService.GetPaginatedStationMicrobusesAsync(query, stationId);
         //    if (!response.Success)
@@ -288,11 +270,8 @@ namespace SmartMicrobus.API.Controllers
         [Route("station-drivers")]
         public async Task<IActionResult> GetPaginatedStationDrivers([FromQuery] DriverQuery query)
         {
-            var stationIdValue = User.FindFirst("StationId")?.Value;
-            if (string.IsNullOrEmpty(stationIdValue) || !Guid.TryParse(stationIdValue, out Guid stationId))
-            {
-                return Unauthorized(new { Message = "Station ID not found or invalid." });
-            }
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
 
             var response = await managerService.GetPaginatedStationDriversAsync(query, stationId);
             if (!response.Success)
@@ -306,11 +285,8 @@ namespace SmartMicrobus.API.Controllers
         [Route("station-staff")]
         public async Task<IActionResult> AddStaff([FromBody] AddStaffDTO dto)
         {
-            var stationIdValue = User.FindFirst("StationId")?.Value;
-            if (string.IsNullOrEmpty(stationIdValue) || !Guid.TryParse(stationIdValue, out Guid stationId))
-            {
-                return Unauthorized(new { Message = "Station ID not found or invalid." });
-            }
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
 
             var response = await managerService.AddStaffAsync(dto, stationId);
             return ToActionResult(response);
@@ -320,11 +296,8 @@ namespace SmartMicrobus.API.Controllers
         [Route("station-staff/{id}")]
         public async Task<IActionResult> UpdateStaff(Guid id, [FromBody] UpdateStaffDTO dto)
         {
-            var stationIdValue = User.FindFirst("StationId")?.Value;
-            if (string.IsNullOrEmpty(stationIdValue) || !Guid.TryParse(stationIdValue, out Guid stationId))
-            {
-                return Unauthorized(new { Message = "Station ID not found or invalid." });
-            }
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
 
             var response = await managerService.UpdateStaffAsync(id, dto, stationId);
             return ToActionResult(response);
@@ -334,11 +307,8 @@ namespace SmartMicrobus.API.Controllers
         [Route("station-staff/{id}")]
         public async Task<IActionResult> DeleteStaff(Guid id)
         {
-            var stationIdValue = User.FindFirst("StationId")?.Value;
-            if (string.IsNullOrEmpty(stationIdValue) || !Guid.TryParse(stationIdValue, out Guid stationId))
-            {
-                return Unauthorized(new { Message = "Station ID not found or invalid." });
-            }
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
 
             var response = await managerService.DeleteStaffAsync(id, stationId);
             return ToActionResult(response);
@@ -348,11 +318,8 @@ namespace SmartMicrobus.API.Controllers
         [Route("station-staff")]
         public async Task<IActionResult> GetPaginatedStationStaff([FromQuery] StaffQuery query)
         {
-            var stationIdValue = User.FindFirst("StationId")?.Value;
-            if (string.IsNullOrEmpty(stationIdValue) || !Guid.TryParse(stationIdValue, out Guid stationId))
-            {
-                return Unauthorized(new { Message = "Station ID not found or invalid." });
-            }
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
 
             var response = await managerService.GetPaginatedStationStaffAsync(query, stationId);
             if (!response.Success)
@@ -365,8 +332,10 @@ namespace SmartMicrobus.API.Controllers
         [HttpGet("{driverId}/driver-history")]
         public async Task<IActionResult> GetDriverHistory(Guid driverId, [FromQuery] DriverHistoryRequest request)
         {
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
 
-            var response = await tripService.GetDriverHistoryAsync(driverId, request);
+            var response = await tripService.GetDriverHistoryForStationAsync(driverId, stationId, request);
 
             if (!response.Success || response is not ApiResponseWithData<DriverHistoryResponse> result || result.Data is null)
             {
