@@ -14,7 +14,12 @@ namespace SmartMicrobus.Core.Mapping
                 .ForMember(dest => dest.PhoneNumber, opt => opt.MapFrom(src => src.ApplicationUser.PhoneNumber))
                 .ForMember(dest => dest.StationName, opt => opt.MapFrom(src => src.Station.NameEn)); // Default to En or handle localization
 
-            CreateMap<Microbus, MicrobusResponse>();
+            CreateMap<Microbus, MicrobusResponse>()
+                .ForMember(dest => dest.DriverId,
+                    opt => opt.MapFrom(src =>
+                        src.Driver != null && src.StationId.HasValue && src.Driver.StationId == src.StationId
+                            ? src.DriverId
+                            : (Guid?)null));
         }
     }
 }

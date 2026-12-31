@@ -8,12 +8,12 @@ namespace SmartMicrobus.Core.ServiceContracts.Manager
 {
     public interface IManagerService
     {
-        Task<ApiResponse> AddDriverAsync(DriverAddRequest driverAddRequest);
-        Task<ApiResponse> AddMicrobusAsync(MicrobusAddRequest microbusAddRequest);
-        Task<ApiResponse> UpdateMicrobusAsync(Guid microbusId, MicrobusUpdateRequest updateRequest);
-        Task<ApiResponse> DeleteMicrobusAsync(Guid microbusId);
+        Task<ApiResponse> AddDriverAsync(DriverAddRequest driverAddRequest, Guid stationId);
+        Task<ApiResponse> AddMicrobusAsync(MicrobusAddRequest microbusAddRequest, Guid stationId);
+        Task<ApiResponse> UpdateMicrobusAsync(Guid microbusId, MicrobusUpdateRequest updateRequest, Guid stationId);
+        Task<ApiResponse> DeleteMicrobusAsync(Guid microbusId, Guid stationId);
         Task<ApiResponse> GetManagerStationAsync(Guid managerId);
-        Task<ApiResponse> AssignDriverToMicrobusAsync(DriverAssignRequest driverAssignRequest);
+        Task<ApiResponse> AssignDriverToMicrobusAsync(DriverAssignRequest driverAssignRequest, Guid stationId);
         Task<ApiResponse> GetStationDashboardAsync(Guid stationId);
         Task<ApiResponseWithData<byte[]>> ExportStationDataExcelAsync(Guid stationId, DateTimeOffset startDate, DateTimeOffset endDate);
         Task <ApiResponseWithData<byte[]>> ExportStationRoutesExcelAsync(Guid stationId);

@@ -25,8 +25,11 @@ namespace SmartMicrobus.Core.Services.Manager
             public ApiResponse Response { get; } = response;
         }
 
-        public async Task<ApiResponse> AddDriverAsync(DriverAddRequest driverAddRequest)
+        public async Task<ApiResponse> AddDriverAsync(DriverAddRequest driverAddRequest, Guid stationId)
         {
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden("Invalid station.");
+
             if (driverAddRequest is null)
                 return ApiResponseFactory.BadRequest("driver data cannot be empty");
 
@@ -79,6 +82,7 @@ namespace SmartMicrobus.Core.Services.Manager
                     var driver = new Driver
                     {
                         Id = user.Id,
+                        StationId = stationId,
                         LicenseNumber = licenseNumber
                     };
 
@@ -104,101 +108,278 @@ namespace SmartMicrobus.Core.Services.Manager
             return ApiResponseFactory.Success("driver added successfully", createdDriverId);
         }
 
-        public async Task<ApiResponse> AddMicrobusAsync(MicrobusAddRequest microbusAddRequest)
+        public async Task<ApiResponse> AddMicrobusAsync(MicrobusAddRequest microbusAddRequest, Guid stationId)
         {
-            var microbus = new Core.Domain.Entities.Microbus
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden("Invalid station.");
+
+            if (microbusAddRequest is null)
+                return ApiResponseFactory.BadRequest("microbus data cannot be empty");
+
+            var plateNumber = microbusAddRequest.PlateNumber?.Trim();
+            if (string.IsNullOrWhiteSpace(plateNumber))
+                return ApiResponseFactory.BadRequest("Plate number is required.");
+            if (plateNumber.Length > 20)
+                return ApiResponseFactory.BadRequest("Plate number cannot exceed 20 characters.");
+
+            if (microbusAddRequest.RouteId == Guid.Empty)
+                return ApiResponseFactory.BadRequest("Route is required.");
+
+            ApiResponse? failureResponse = null;
+            var createdMicrobusId = Guid.Empty;
+
+            try
             {
-                Id = Guid.NewGuid(),
-                Color = microbusAddRequest.Color,
-                Model = microbusAddRequest.Model,
-                PassengerCount = microbusAddRequest.PassengerCount,
-                PlateNumber = microbusAddRequest.PlateNumber,
-                RouteId = microbusAddRequest.RouteId
-            };
+                await unitOfWork.ExecuteInTransactionAsync(async () =>
+                {
+                    unitOfWork.ClearTracker();
 
-            var result = await unitOfWork.MicrobusRepository.AddAsync(microbus);
+                    var route = await unitOfWork.RouteRepository.LockByIdAsync(microbusAddRequest.RouteId);
+                    if (route is null)
+                    {
+                        failureResponse = ApiResponseFactory.NotFound("Route not found.");
+                        return;
+                    }
 
-            if (result == null)
-                return ApiResponseFactory.BadRequest("failed to add microbus");
+                    if (route.FromStationId != stationId)
+                    {
+                        failureResponse = ApiResponseFactory.Forbidden("Route does not originate from your station.");
+                        return;
+                    }
 
-            await unitOfWork.CompleteAsync();
+                    var microbus = new Core.Domain.Entities.Microbus
+                    {
+                        Id = Guid.NewGuid(),
+                        StationId = stationId,
+                        Color = microbusAddRequest.Color,
+                        Model = microbusAddRequest.Model,
+                        PassengerCount = microbusAddRequest.PassengerCount,
+                        PlateNumber = plateNumber,
+                        RouteId = route.Id,
+                        IsActive = true
+                    };
 
-            return ApiResponseFactory.Success("microbus added successfully", result.Id);
+                    var result = await unitOfWork.MicrobusRepository.AddAsync(microbus);
+                    if (result == null)
+                    {
+                        failureResponse = ApiResponseFactory.BadRequest("failed to add microbus");
+                        return;
+                    }
+
+                    createdMicrobusId = result.Id;
+                });
+            }
+            catch (Exception ex) when (unitOfWork.IsUniqueConstraintViolation(ex))
+            {
+                return ApiResponseFactory.Conflict("A microbus with this plate number already exists.");
+            }
+            catch (Exception ex) when (unitOfWork.IsForeignKeyViolation(ex))
+            {
+                return ApiResponseFactory.NotFound("Station or route not found.");
+            }
+
+            if (failureResponse is not null)
+                return failureResponse;
+
+            return ApiResponseFactory.Success("microbus added successfully", createdMicrobusId);
         }
 
-        public async Task<ApiResponse> UpdateMicrobusAsync(Guid microbusId, MicrobusUpdateRequest updateRequest)
+        public async Task<ApiResponse> UpdateMicrobusAsync(Guid microbusId, MicrobusUpdateRequest updateRequest, Guid stationId)
         {
-            var microbus = await unitOfWork.MicrobusRepository.GetByIdAsync(microbusId);
-            if (microbus == null)
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden("Invalid station.");
+
+            if (updateRequest is null)
+                return ApiResponseFactory.BadRequest("microbus data cannot be empty");
+
+            if (microbusId == Guid.Empty)
                 return ApiResponseFactory.NotFound("Microbus not found");
 
-            if (updateRequest.PlateNumber != null) microbus.PlateNumber = updateRequest.PlateNumber;
-            if (updateRequest.RouteId.HasValue) microbus.RouteId = updateRequest.RouteId.Value;
-            if (updateRequest.PassengerCount.HasValue) microbus.PassengerCount = updateRequest.PassengerCount.Value;
-            if (updateRequest.Model != null) microbus.Model = updateRequest.Model;
-            if (updateRequest.Color != null) microbus.Color = updateRequest.Color;
-            if (updateRequest.IsActive.HasValue) microbus.IsActive = updateRequest.IsActive.Value;
+            string? trimmedPlate = null;
+            if (updateRequest.PlateNumber != null)
+            {
+                trimmedPlate = updateRequest.PlateNumber.Trim();
+                if (string.IsNullOrWhiteSpace(trimmedPlate))
+                    return ApiResponseFactory.BadRequest("Plate number cannot be empty.");
+                if (trimmedPlate.Length > 20)
+                    return ApiResponseFactory.BadRequest("Plate number cannot exceed 20 characters.");
+            }
 
-            await unitOfWork.MicrobusRepository.UpdateAsync(microbus);
-            await unitOfWork.CompleteAsync();
+            ApiResponse? failureResponse = null;
+
+            try
+            {
+                await unitOfWork.ExecuteInTransactionAsync(async () =>
+                {
+                    unitOfWork.ClearTracker();
+
+                    Core.Domain.Entities.Route? targetRoute = null;
+                    if (updateRequest.RouteId.HasValue)
+                    {
+                        targetRoute = await unitOfWork.RouteRepository.LockByIdAsync(updateRequest.RouteId.Value);
+                    }
+
+                    var microbus = await unitOfWork.MicrobusRepository.LockByIdAsync(microbusId);
+                    if (microbus is null || microbus.StationId != stationId)
+                    {
+                        failureResponse = ApiResponseFactory.NotFound("Microbus not found");
+                        return;
+                    }
+
+                    if (updateRequest.RouteId.HasValue)
+                    {
+                        if (targetRoute is null)
+                        {
+                            failureResponse = ApiResponseFactory.NotFound("Route not found.");
+                            return;
+                        }
+
+                        if (targetRoute.FromStationId != stationId)
+                        {
+                            failureResponse = ApiResponseFactory.Forbidden("Route does not originate from your station.");
+                            return;
+                        }
+
+                        microbus.RouteId = targetRoute.Id;
+                    }
+
+                    if (trimmedPlate != null) microbus.PlateNumber = trimmedPlate;
+                    if (updateRequest.PassengerCount.HasValue) microbus.PassengerCount = updateRequest.PassengerCount.Value;
+                    if (updateRequest.Model != null) microbus.Model = updateRequest.Model;
+                    if (updateRequest.Color != null) microbus.Color = updateRequest.Color;
+                    if (updateRequest.IsActive.HasValue) microbus.IsActive = updateRequest.IsActive.Value;
+                });
+            }
+            catch (Exception ex) when (unitOfWork.IsUniqueConstraintViolation(ex))
+            {
+                return ApiResponseFactory.Conflict("A microbus with this plate number already exists.");
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return ApiResponseFactory.NotFound("Microbus not found");
+            }
+
+            if (failureResponse is not null)
+                return failureResponse;
 
             return ApiResponseFactory.Success("Microbus updated successfully");
         }
 
-        public async Task<ApiResponse> DeleteMicrobusAsync(Guid microbusId)
+        public async Task<ApiResponse> DeleteMicrobusAsync(Guid microbusId, Guid stationId)
         {
-            var microbus = await unitOfWork.MicrobusRepository.GetByIdAsync(microbusId);
-            if (microbus == null)
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden("Invalid station.");
+
+            if (microbusId == Guid.Empty)
                 return ApiResponseFactory.NotFound("Microbus not found");
 
-            microbus.IsActive = false;
+            ApiResponse? failureResponse = null;
 
-            await unitOfWork.MicrobusRepository.UpdateAsync(microbus);
-            await unitOfWork.CompleteAsync();
+            try
+            {
+                await unitOfWork.ExecuteInTransactionAsync(async () =>
+                {
+                    unitOfWork.ClearTracker();
+
+                    var microbus = await unitOfWork.MicrobusRepository.LockByIdAsync(microbusId);
+                    if (microbus is null || microbus.StationId != stationId)
+                    {
+                        failureResponse = ApiResponseFactory.NotFound("Microbus not found");
+                        return;
+                    }
+
+                    microbus.IsActive = false;
+                });
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return ApiResponseFactory.NotFound("Microbus not found");
+            }
+
+            if (failureResponse is not null)
+                return failureResponse;
 
             return ApiResponseFactory.Success("Microbus deleted successfully");
         }
 
-        public async Task<ApiResponse> AssignDriverToMicrobusAsync(DriverAssignRequest driverAssignRequest)
+        public async Task<ApiResponse> AssignDriverToMicrobusAsync(DriverAssignRequest driverAssignRequest, Guid stationId)
         {
-            var driver = await unitOfWork.DriverRepository.GetByIdAsync(driverAssignRequest.DriverId, d => d.ApplicationUser);
-            var microbus = await unitOfWork.MicrobusRepository.GetByIdAsync(driverAssignRequest.MicrobusId);
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden("Invalid station.");
 
-            if (driver == null || microbus == null)
-                return ApiResponseFactory.BadRequest("driver or microbus not found");
+            if (driverAssignRequest is null)
+                return ApiResponseFactory.BadRequest("assignment data cannot be empty");
 
-            var existingMicrobusForDriver = (await unitOfWork.MicrobusRepository.GetAllAsync())
-                .FirstOrDefault(m => m.DriverId == driverAssignRequest.DriverId);
-            
-            if (existingMicrobusForDriver != null && existingMicrobusForDriver.Id != microbus.Id)
-                return ApiResponseFactory.BadRequest("this driver is already assigned to another microbus");
+            if (driverAssignRequest.DriverId == Guid.Empty || driverAssignRequest.MicrobusId == Guid.Empty)
+                return ApiResponseFactory.NotFound("driver or microbus not found");
 
-            if (microbus.DriverId != null && microbus.DriverId != driver.Id)
-                return ApiResponseFactory.BadRequest("this microbus is already assigned to another driver");
+            ApiResponse? failureResponse = null;
+            string? qrCode = null;
 
-            var qrPayload = new MicrobusQrPayload
+            try
             {
-                MicrobusId = microbus.Id,
-                DriverId = driver.Id,
-                RouteId = microbus.RouteId,
-                DriverName = driver.ApplicationUser.DisplayName,
-                PlateNumber = microbus.PlateNumber,
-                IssuedAt = DateTime.UtcNow,
-                ExpiresAt = DateTime.UtcNow.AddYears(1)
-            };
+                await unitOfWork.ExecuteInTransactionAsync(async () =>
+                {
+                    unitOfWork.ClearTracker();
 
-            var qrCode = qrService.GenerateToken(qrPayload);
+                    var driver = await unitOfWork.DriverRepository.LockByIdAsync(driverAssignRequest.DriverId);
+                    var microbus = await unitOfWork.MicrobusRepository.LockByIdAsync(driverAssignRequest.MicrobusId);
 
-            if (qrCode == null)
-                return ApiResponseFactory.BadRequest("failed to generate qr code");
+                    if (driver is null || driver.StationId != stationId ||
+                        microbus is null || microbus.StationId != stationId)
+                    {
+                        failureResponse = ApiResponseFactory.NotFound("driver or microbus not found");
+                        return;
+                    }
 
-            microbus.DriverId = driver.Id;
-            microbus.QrCode = qrCode;
+                    if (await unitOfWork.MicrobusRepository.IsDriverAssignedToOtherMicrobusAsync(driver.Id, microbus.Id))
+                    {
+                        failureResponse = ApiResponseFactory.BadRequest("this driver is already assigned to another microbus");
+                        return;
+                    }
 
-            await unitOfWork.MicrobusRepository.UpdateAsync(microbus);
-            await unitOfWork.CompleteAsync();
+                    if (microbus.DriverId != null && microbus.DriverId != driver.Id)
+                    {
+                        failureResponse = ApiResponseFactory.BadRequest("this microbus is already assigned to another driver");
+                        return;
+                    }
 
-            return ApiResponseFactory.Success("driver assigned to microbus successfully", qrCode);
+                    var qrPayload = new MicrobusQrPayload
+                    {
+                        MicrobusId = microbus.Id,
+                        DriverId = driver.Id,
+                        RouteId = microbus.RouteId,
+                        DriverName = driver.ApplicationUser?.DisplayName ?? string.Empty,
+                        PlateNumber = microbus.PlateNumber,
+                        IssuedAt = DateTime.UtcNow,
+                        ExpiresAt = DateTime.UtcNow.AddYears(1)
+                    };
+
+                    qrCode = qrService.GenerateToken(qrPayload);
+
+                    if (qrCode == null)
+                    {
+                        failureResponse = ApiResponseFactory.BadRequest("failed to generate qr code");
+                        return;
+                    }
+
+                    microbus.DriverId = driver.Id;
+                    microbus.QrCode = qrCode;
+                });
+            }
+            catch (Exception ex) when (unitOfWork.IsUniqueConstraintViolation(ex))
+            {
+                return ApiResponseFactory.BadRequest("this driver is already assigned to another microbus");
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return ApiResponseFactory.NotFound("driver or microbus not found");
+            }
+
+            if (failureResponse is not null)
+                return failureResponse;
+
+            return ApiResponseFactory.Success("driver assigned to microbus successfully", qrCode!);
         }
 
         public async Task<ApiResponse> GetManagerStationAsync(Guid managerId)
@@ -211,12 +392,18 @@ namespace SmartMicrobus.Core.Services.Manager
         }
         public async Task<ApiResponse> GetStationDashboardAsync(Guid stationId)
         {
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden("Invalid station.");
+
             var stats = await unitOfWork.StationRepository.GetDashboardStatsAsync(stationId);
             return ApiResponseFactory.Success("Dashboard stats retrieved successfully", stats);
         }
 
         public async Task<ApiResponseWithData<byte[]>> ExportStationDataExcelAsync(Guid stationId, DateTimeOffset startDate, DateTimeOffset endDate)
         {
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden<byte[]>("Invalid station.");
+
             var station = await unitOfWork.StationRepository.GetByIdAsync(stationId);
             if (station == null)
                 return ApiResponseFactory.NotFound<byte[]>("Station not found");
@@ -243,9 +430,11 @@ namespace SmartMicrobus.Core.Services.Manager
             foreach (var trip in trips)
             {
                 worksheet.Cell(row, 1).Value = trip.Id.ToString();
-                worksheet.Cell(row, 2).Value = trip.Driver?.ApplicationUser?.DisplayName ?? "N/A";
-                worksheet.Cell(row, 3).Value = trip.Microbus?.PlateNumber ?? "N/A";
-                worksheet.Cell(row, 4).Value = (trip.Route?.FromEn != null && trip.Route?.ToEn != null) ? $"{trip.Route.FromEn} to {trip.Route.ToEn}" : "N/A";
+                worksheet.Cell(row, 2).Value = trip.DriverName ?? "N/A";
+                worksheet.Cell(row, 3).Value = trip.PlateNumber ?? "N/A";
+                worksheet.Cell(row, 4).Value = trip.Origin != null && trip.Destination != null
+                    ? $"{trip.Origin} to {trip.Destination}"
+                    : "N/A";
                 worksheet.Cell(row, 5).Value = trip.StartedAt.ToString("yyyy-MM-dd HH:mm");
                 worksheet.Cell(row, 6).Value = trip.EndedAt?.ToString("yyyy-MM-dd HH:mm") ?? "N/A";
                 worksheet.Cell(row, 7).Value = trip.DistanceKm;
@@ -264,9 +453,12 @@ namespace SmartMicrobus.Core.Services.Manager
             return ApiResponseFactory.Success("Excel generated successfully", content);
         }
 
- 
+
         public async Task<ApiResponseWithData<byte[]>> ExportStationDriversExcelAsync(Guid stationId)
         {
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden<byte[]>("Invalid station.");
+
             var station = await unitOfWork.StationRepository.GetByIdAsync(stationId);
             if (station == null)
                 return ApiResponseFactory.NotFound<byte[]>("Station not found");
@@ -289,12 +481,13 @@ namespace SmartMicrobus.Core.Services.Manager
             int row = 2;
             foreach (var driver in drivers)
             {
+                var ownedBus = driver.Microbus?.StationId == stationId ? driver.Microbus : null;
                 worksheet.Cell(row, 1).Value = driver.Id.ToString();
                 worksheet.Cell(row, 2).Value = driver.ApplicationUser?.DisplayName ?? "N/A";
                 worksheet.Cell(row, 3).Value = driver.ApplicationUser?.PhoneNumber ?? "N/A";
                 worksheet.Cell(row, 4).Value = driver.LicenseNumber ?? "N/A";
-                worksheet.Cell(row, 5).Value = driver.Microbus?.PlateNumber ?? "N/A";
-                worksheet.Cell(row, 6).Value = (driver.Microbus?.Route?.FromEn != null && driver.Microbus?.Route?.ToEn != null) ? $"{driver.Microbus.Route.FromEn} to {driver.Microbus.Route.ToEn}" : "N/A";
+                worksheet.Cell(row, 5).Value = ownedBus?.PlateNumber ?? "N/A";
+                worksheet.Cell(row, 6).Value = (ownedBus?.Route?.FromEn != null && ownedBus?.Route?.ToEn != null) ? $"{ownedBus.Route.FromEn} to {ownedBus.Route.ToEn}" : "N/A";
                 row++;
             }
 
@@ -309,6 +502,9 @@ namespace SmartMicrobus.Core.Services.Manager
 
         public async Task<ApiResponseWithData<byte[]>> ExportStationRoutesExcelAsync(Guid stationId)
         {
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden<byte[]>("Invalid station.");
+
             var station = await unitOfWork.StationRepository.GetByIdAsync(stationId);
             if (station == null)
                 return ApiResponseFactory.NotFound<byte[]>("Station not found");
@@ -350,6 +546,9 @@ namespace SmartMicrobus.Core.Services.Manager
 
         public async Task<ApiResponseWithData<byte[]>> ExportMicrobusesExcelAsync(Guid stationId)
         {
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden<byte[]>("Invalid station.");
+
             var station = await unitOfWork.StationRepository.GetByIdAsync(stationId);
             if (station == null)
                 return ApiResponseFactory.NotFound<byte[]>("Station not found");
@@ -390,10 +589,22 @@ namespace SmartMicrobus.Core.Services.Manager
 
         public async Task<ApiResponseWithData<byte[]>> ExportReportsExcelAsync(GetReportsQuery query, Guid stationId)
         {
-            query.PageNumber = 1;
-            query.PageSize = int.MaxValue;
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden<byte[]>("Invalid station.");
 
-            var (items, totalCount) = await unitOfWork.ReportRepository.GetPagedReportsForAdminAsync(query, stationId);
+            var exportQuery = new GetReportsQuery
+            {
+                PlateNumber = query?.PlateNumber,
+                FromDate = query?.FromDate,
+                ToDate = query?.ToDate,
+                Status = query?.Status,
+                OrderOptions = query?.OrderOptions ?? SortOrderOptions.ASC,
+                OrderByOptions = query?.OrderByOptions ?? OrderByOptions.CreatedAt,
+                PageNumber = 1,
+                PageSize = int.MaxValue
+            };
+
+            var (items, totalCount) = await unitOfWork.ReportRepository.GetPagedReportsForAdminAsync(exportQuery, stationId);
 
             using var workbook = new XLWorkbook();
             var worksheet = workbook.Worksheets.Add("Reports");
@@ -414,9 +625,9 @@ namespace SmartMicrobus.Core.Services.Manager
             foreach (var report in items)
             {
                 worksheet.Cell(row, 1).Value = report.Id.ToString();
-                worksheet.Cell(row, 2).Value = report.Passenger?.ApplicationUser.DisplayName ?? "N/A";
+                worksheet.Cell(row, 2).Value = report.Passenger?.ApplicationUser?.DisplayName ?? "N/A";
                 worksheet.Cell(row, 3).Value = report.PlateNumber ?? "N/A";
-                worksheet.Cell(row, 4).Value = report.Driver?.ApplicationUser?.DisplayName ?? "N/A";
+                worksheet.Cell(row, 4).Value = report.GetStationDriverName() ?? "N/A";
                 worksheet.Cell(row, 5).Value = report.Description ?? "N/A";
                 worksheet.Cell(row, 6).Value = report.Status.ToString();
                 worksheet.Cell(row, 7).Value = report.CreatedAt.ToString("yyyy-MM-dd HH:mm");
@@ -434,6 +645,9 @@ namespace SmartMicrobus.Core.Services.Manager
         }
         public async Task<ApiResponse> GetPaginatedStationMicrobusesAsync(MicrobusQuery query, Guid stationId)
         {
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden("Invalid station.");
+
             var (microbuses, totalCount) = await unitOfWork.MicrobusRepository.GetFilteredMicrobusesAsync(stationId, query);
 
             var mappedMicrobuses = mapper.Map<List<MicrobusResponse>>(microbuses);
@@ -444,6 +658,9 @@ namespace SmartMicrobus.Core.Services.Manager
 
         public async Task<ApiResponse> GetPaginatedStationDriversAsync(DriverQuery query, Guid stationId)
         {
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden("Invalid station.");
+
             var (drivers, totalCount) = await unitOfWork.DriverRepository.GetPaginatedByStationAsync(stationId, query);
 
             var mappedDrivers = mapper.Map<List<DriverResponse>>(drivers);
@@ -454,6 +671,8 @@ namespace SmartMicrobus.Core.Services.Manager
 
         public async Task<ApiResponse> AddStaffAsync(AddStaffDTO dto, Guid stationId)
         {
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden("Invalid station.");
             var existingUser = await userManager.Users.FirstOrDefaultAsync(u => u.PhoneNumber == dto.PhoneNumber);
             if (existingUser != null)
                 return ApiResponseFactory.BadRequest("A user with this phone number already exists.");
@@ -493,6 +712,9 @@ namespace SmartMicrobus.Core.Services.Manager
 
         public async Task<ApiResponse> UpdateStaffAsync(Guid staffId, UpdateStaffDTO dto, Guid stationId)
         {
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden("Invalid station.");
+
             var staff = await unitOfWork.StaffRepository.GetByIdAsync(staffId, s => s.User);
             if (staff == null || staff.StationId != stationId || staff.User.IsDeleted)
                 return ApiResponseFactory.NotFound("Staff not found.");
@@ -518,6 +740,9 @@ namespace SmartMicrobus.Core.Services.Manager
 
         public async Task<ApiResponse> DeleteStaffAsync(Guid staffId, Guid stationId)
         {
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden("Invalid station.");
+
             var staff = await unitOfWork.StaffRepository.GetByIdAsync(staffId, s => s.User);
             if (staff == null || staff.StationId != stationId || staff.User.IsDeleted)
                 return ApiResponseFactory.NotFound("Staff not found.");
@@ -543,6 +768,9 @@ namespace SmartMicrobus.Core.Services.Manager
 
         public async Task<ApiResponse> GetPaginatedStationStaffAsync(StaffQuery query, Guid stationId)
         {
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden("Invalid station.");
+
             var (staffs, totalCount) = await unitOfWork.StaffRepository.GetPaginatedByStationAsync(stationId, query);
 
             var mappedStaff = staffs.Select(staff => new StaffResponseDTO

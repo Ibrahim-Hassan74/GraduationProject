@@ -19,8 +19,8 @@ namespace SmartMicrobus.Core.ServiceContracts.Route
 
         Task<ApiResponse> AddRouteAsync(Guid stationId, RouteAddRequest routeAddRequest);
 
-        Task<ApiResponse> UpdateRouteAsync(RouteUpdateRequest routeUpdateRequest);
-        Task<ApiResponse> DeleteRouteAsync(Guid routeId);
+        Task<ApiResponse> UpdateRouteAsync(RouteUpdateRequest routeUpdateRequest, Guid stationId);
+        Task<ApiResponse> DeleteRouteAsync(Guid routeId, Guid stationId);
         Task<ApiResponse> GetRouteByIdAsync(Guid routeId, Guid stationId);
     }
 }

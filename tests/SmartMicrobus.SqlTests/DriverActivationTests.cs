@@ -387,6 +387,8 @@ public sealed class DriverActivationTests : IAsyncLifetime
         var discarded = _messages.Code;
         await InDatabase(async db =>
         {
+            // Recreate an unmapped pre-T7 driver before rolling back through the ownership migration.
+            await db.Drivers.Where(d => d.Id == id).ExecuteUpdateAsync(s => s.SetProperty(d => d.StationId, (Guid?)null));
             await db.Database.MigrateAsync("20261230121640_RevocableSessions");
             Assert.Equal(0, await db.Database.SqlQueryRaw<int>(
                 "SELECT COUNT(*) AS [Value] FROM sys.tables WHERE name = 'DriverActivations'").SingleAsync());

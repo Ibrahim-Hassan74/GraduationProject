@@ -5,14 +5,32 @@ namespace SmartMicrobus.Core.Helper
 {
     public static class ClaimsPrincipalExtensions
     {
-        public static Guid GetStationId(this ClaimsPrincipal user)
+        public static bool CanTrackRoute(this ClaimsPrincipal principal, Guid origin, Guid destination)
         {
-            var value = user.FindFirst(CustomClaims.StationId)?.Value;
+            if (principal.IsInRole(nameof(Enums.UserRole.Manager)))
+                return principal.TryGetStationId(out var station) && (station == origin || station == destination);
 
-            if (string.IsNullOrWhiteSpace(value))
-                throw new UnauthorizedAccessException("StationId claim not found");
+            return principal.IsInRole(nameof(Enums.UserRole.Passenger)) || principal.IsInRole(nameof(Enums.UserRole.Admin));
+        }
 
-            return Guid.Parse(value);
+        public static bool TryGetStationId(this ClaimsPrincipal principal, out Guid stationId)
+        {
+            var valid = principal.TryReadStationClaim(out var station);
+            stationId = station.GetValueOrDefault();
+            return valid && station.HasValue;
+        }
+
+        // Non-station accounts may omit both claims. Each spelling may occur once and both must agree.
+        internal static bool TryReadStationClaim(this ClaimsPrincipal principal, out Guid? stationId)
+        {
+            stationId = null;
+            if (!AuthTokenHelper.TryGetOptionalSingleGuidClaim(principal, CustomClaims.StationId, out var canonical) ||
+                !AuthTokenHelper.TryGetOptionalSingleGuidClaim(principal, CustomClaims.ManagerStationId, out var legacy) ||
+                (canonical.HasValue && legacy.HasValue && canonical != legacy))
+                return false;
+
+            stationId = canonical ?? legacy;
+            return true;
         }
     }
     public static class CustomClaims

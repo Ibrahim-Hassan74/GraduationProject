@@ -124,25 +124,21 @@ namespace SmartMicrobus.Core.Mapping
 
             CreateMap<Driver, DriverResponse>()
                 .ForMember(dest => dest.From,
-                    opt => opt.MapFrom(src =>
-                        CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ar"
-                            ? src.Microbus.Route.FromAr : src.Microbus.Route.FromEn))
+                    opt => opt.MapFrom(src => GetDriverRouteFrom(src)))
                 .ForMember(dest => dest.To,
-                    opt => opt.MapFrom(src =>
-                        CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ar"
-                            ? src.Microbus.Route.ToAr : src.Microbus.Route.ToEn))
+                    opt => opt.MapFrom(src => GetDriverRouteTo(src)))
                 .ForMember(dest => dest.DriverName,
-                   opt => opt.MapFrom(src => src.ApplicationUser.DisplayName))
-               .ForMember(dest => dest.DriverId,
-                   opt => opt.MapFrom(src => src.ApplicationUser.Id))
-               .ForMember(dest => dest.PlateNumber,
-                   opt => opt.MapFrom(src => src.Microbus.PlateNumber))
-               .ForMember(dest => dest.PassengerCount,
-                   opt => opt.MapFrom(src => src.Microbus.PassengerCount))
-               .ForMember(dest => dest.Model,
-                   opt => opt.MapFrom(src => src.Microbus.Model))
-               .ForMember(dest => dest.Color,
-                   opt => opt.MapFrom(src => src.Microbus.Color));
+                    opt => opt.MapFrom(src => src.ApplicationUser != null ? src.ApplicationUser.DisplayName : string.Empty))
+                .ForMember(dest => dest.DriverId,
+                    opt => opt.MapFrom(src => src.Id))
+                .ForMember(dest => dest.PlateNumber,
+                    opt => opt.MapFrom(src => GetDriverPlateNumber(src)))
+                .ForMember(dest => dest.PassengerCount,
+                    opt => opt.MapFrom(src => GetDriverPassengerCount(src)))
+                .ForMember(dest => dest.Model,
+                    opt => opt.MapFrom(src => GetDriverModel(src)))
+                .ForMember(dest => dest.Color,
+                    opt => opt.MapFrom(src => GetDriverColor(src)));
 
 
 
@@ -167,5 +163,46 @@ namespace SmartMicrobus.Core.Mapping
                     opt => opt.Ignore());
 
         }
+
+        private static Microbus? GetOwnedMicrobus(Driver src) =>
+            src.Microbus != null &&
+            src.StationId.HasValue &&
+            src.Microbus.StationId == src.StationId
+                ? src.Microbus
+                : null;
+
+        private static string? GetDriverRouteFrom(Driver src)
+        {
+            var route = GetOwnedMicrobus(src)?.Route;
+            if (route is null)
+                return null;
+
+            return CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ar"
+                ? route.FromAr
+                : route.FromEn;
+        }
+
+        private static string? GetDriverRouteTo(Driver src)
+        {
+            var route = GetOwnedMicrobus(src)?.Route;
+            if (route is null)
+                return null;
+
+            return CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ar"
+                ? route.ToAr
+                : route.ToEn;
+        }
+
+        private static string? GetDriverPlateNumber(Driver src) =>
+            GetOwnedMicrobus(src)?.PlateNumber;
+
+        private static int GetDriverPassengerCount(Driver src) =>
+            GetOwnedMicrobus(src)?.PassengerCount ?? 0;
+
+        private static string GetDriverModel(Driver src) =>
+            GetOwnedMicrobus(src)?.Model ?? string.Empty;
+
+        private static string GetDriverColor(Driver src) =>
+            GetOwnedMicrobus(src)?.Color ?? string.Empty;
     }
 }

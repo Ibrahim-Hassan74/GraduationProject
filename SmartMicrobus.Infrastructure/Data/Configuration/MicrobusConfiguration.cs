@@ -10,6 +10,10 @@ namespace SmartMicrobus.Infrastructure.Data.Configuration
         {
             builder.HasKey(m => m.Id);
 
+            builder.HasOne<Station>().WithMany().HasForeignKey(m => m.StationId)
+                .OnDelete(DeleteBehavior.Restrict);
+            builder.Property(m => m.StationId).IsConcurrencyToken();
+
             builder.Property(m => m.PlateNumber)
                 .IsRequired()
                 .HasMaxLength(20);

@@ -312,7 +312,7 @@ public sealed class AuthTests(SqlServerFixture server)
             var user = (await users.FindByIdAsync(first.Id.ToString()))!;
             Assert.True((await users.SetLockoutEndDateAsync(user, DateTimeOffset.UtcNow.AddHours(1))).Succeeded);
             await services.GetRequiredService<ILocationBroadcastService>().BroadcastDriverLocationAsync(
-                driver, new RouteResultDTO { DriverId = driver });
+                driver, new RouteResultDTO { DriverId = driver }, Guid.NewGuid(), Guid.NewGuid());
         });
         Assert.Equal(driver, await received.Task.WaitAsync(TimeSpan.FromSeconds(5)));
         await closed.Task.WaitAsync(TimeSpan.FromSeconds(5));

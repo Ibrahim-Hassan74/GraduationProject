@@ -5,6 +5,7 @@ using SmartMicrobus.Core.DTO.Report;
 using SmartMicrobus.Core.DTO.Common;
 using System.Security.Claims;
 using SmartMicrobus.Core.Enums;
+using SmartMicrobus.Core.Helper;
 
 namespace SmartMicrobus.API.Controllers
 {
@@ -102,7 +103,9 @@ namespace SmartMicrobus.API.Controllers
         [Authorize(Roles = nameof(UserRole.Manager))]
         public async Task<IActionResult> GetAllReports([FromQuery] GetReportsQuery query)
         {
-            var stationId = Guid.Parse(User.FindFirst("StationId")?.Value);
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
+
             var res = await _reportService.GetAllReportsAsync(query, stationId);
 
             if (!res.Success)
@@ -117,8 +120,9 @@ namespace SmartMicrobus.API.Controllers
         [Authorize(Roles = nameof(UserRole.Manager))]
         public async Task<IActionResult> GetReportByIdForAdmin(Guid id)
         {
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
 
-            var stationId = Guid.Parse(User.FindFirst("StationId")?.Value);
             var res = await _reportService.GetReportByIdForAdminAsync(id, stationId);
 
             if (!res.Success)
@@ -133,7 +137,10 @@ namespace SmartMicrobus.API.Controllers
         [Authorize(Roles = nameof(UserRole.Manager))]
         public async Task<IActionResult> UpdateReportStatus(Guid id, [FromBody] UpdateReportStatusRequest request)
         {
-            var res = await _reportService.UpdateReportStatusAsync(id, request);
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
+
+            var res = await _reportService.UpdateReportStatusAsync(id, stationId, request);
             return ToActionResult(res);
         }
     }

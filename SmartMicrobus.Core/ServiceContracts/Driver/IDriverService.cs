@@ -7,8 +7,8 @@ namespace SmartMicrobus.Core.ServiceContracts.Drivers
 {
     public interface IDriverService
     {
-        Task<ApiResponseWithData<DriverResponse>> GetDriverByIdAsync(Guid driverId);
-        Task<ApiResponseWithData<DriverResponse>> GetDriverByLicenseAsync(string licenseNumber);
+        Task<ApiResponseWithData<DriverResponse>> GetDriverByIdAsync(Guid driverId, Guid stationId);
+        Task<ApiResponseWithData<DriverResponse>> GetDriverByLicenseAsync(string licenseNumber, Guid stationId);
         Task<ApiResponseWithData<DriverDashboardDTO>> GetDashboardAsync(Guid driverId);
 
         Task<ApiResponseWithData<int>> GetDriversBeforeMeAsync(Guid driverId);
@@ -18,7 +18,7 @@ namespace SmartMicrobus.Core.ServiceContracts.Drivers
         Task<ApiResponse> SkipAsync(Guid driverId);
 
         Task ResetDailyQueueAsync(PerformContext? context = null);
-        Task<ApiResponse> GetDriverByPlateNumber(string plateNumber);
+        Task<ApiResponse> GetDriverByPlateNumber(string plateNumber, Guid stationId);
     }
 
 }

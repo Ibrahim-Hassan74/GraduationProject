@@ -110,7 +110,7 @@ namespace SmartMicrobus.Infrastructure.Repository
 
         public async Task<(List<Route> Routes, int TotalCount)> GetPaginatedByStationAsync(Guid stationId, RouteQuery routeQuery)
         {
-            var query = _context.Routes.Where(r => r.FromStationId == stationId);
+            var query = _context.Routes.Where(r => r.FromStationId == stationId || r.ToStationId == stationId);
 
             // Search
             if (!string.IsNullOrWhiteSpace(routeQuery.Search))

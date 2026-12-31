@@ -196,20 +196,30 @@ namespace SmartMicrobus.Core.Services.Drivers
             }
         }
 
-        public async Task<ApiResponse> GetDriverHistoryAsync(Guid driverId, DriverHistoryRequest request)
-        {
-            if (!request.FromDate.HasValue && !request.ToDate.HasValue)
-            {
-                request.FromDate = DateTime.Today;
-                request.ToDate = DateTime.Today.AddDays(1);
-            }
-            else
-            {
-                request.FromDate = request.FromDate ?? DateTime.MinValue;
-                request.ToDate = request.ToDate ?? DateTime.MaxValue;
-            }
+        public Task<ApiResponse> GetDriverHistoryAsync(Guid driverId, DriverHistoryRequest request) =>
+            ReadHistoryAsync(driverId, request, null);
 
-            var tripsHistory = await _tripRepository.GetDriverTripsAsync(driverId, request);
+        public Task<ApiResponse> GetDriverHistoryForStationAsync(
+            Guid driverId, Guid stationId, DriverHistoryRequest request) =>
+            ReadHistoryAsync(driverId, request, stationId);
+
+        private async Task<ApiResponse> ReadHistoryAsync(Guid driverId, DriverHistoryRequest request, Guid? stationId)
+        {
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden("Invalid station.");
+
+            var todayOnly = !request.FromDate.HasValue && !request.ToDate.HasValue;
+            var normalized = new DriverHistoryRequest
+            {
+                PageNumber = request.PageNumber,
+                PageSize = request.PageSize,
+                FromDate = todayOnly ? DateTime.Today : request.FromDate ?? DateTime.MinValue,
+                ToDate = todayOnly ? DateTime.Today.AddDays(1) : request.ToDate ?? DateTime.MaxValue
+            };
+
+            var tripsHistory = stationId.HasValue
+                ? await _tripRepository.GetDriverTripsForStationAsync(driverId, stationId.Value, normalized)
+                : await _tripRepository.GetDriverTripsAsync(driverId, normalized);
 
             if (tripsHistory == null || !tripsHistory.Trips.Any())
                 return ApiResponseFactory.NotFound(_localizer["NoTripsFoundForPeriod"]);

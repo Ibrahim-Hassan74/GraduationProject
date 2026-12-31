@@ -2,6 +2,9 @@
 {
     public class Microbus : BaseEntity<Guid>
     {
+        // Explicit owner. Legacy rows stay unscoped until their ownership is verified.
+        public Guid? StationId { get; set; }
+
         public string PlateNumber { get; set; } = null!;
 
         public string? QrCode { get; set; }

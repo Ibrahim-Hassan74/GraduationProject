@@ -17,14 +17,16 @@ namespace SmartMicrobus.Infrastructure.Repository
 
         public async Task<(List<DriverReport> Items, int TotalCount)> GetPagedReportsForAdminAsync(GetReportsQuery query, Guid stationId)
         {
+            if (stationId == Guid.Empty)
+                return (new List<DriverReport>(), 0);
+
             var queryable = _context.DriverReports
-                .Include(x => x.Driver)
-                    .ThenInclude(d => d.Microbus)
-                    .ThenInclude(m => m.Route)
-                    .Where(x => x.Driver != null && x.Driver.Microbus != null && x.Driver.Microbus.Route != null && (x.Driver.Microbus.Route.FromStationId == stationId || x.Driver.Microbus.Route.ToStationId == stationId))
-                .AsQueryable();
-
-
+                .AsNoTracking()
+                .Include(r => r.Passenger)
+                    .ThenInclude(p => p.ApplicationUser)
+                .Include(r => r.Driver)
+                    .ThenInclude(d => d!.ApplicationUser)
+                .Where(r => r.StationId == stationId);
 
             // Apply PlateNumber filter
             if (!string.IsNullOrWhiteSpace(query.PlateNumber))
@@ -58,7 +60,6 @@ namespace SmartMicrobus.Infrastructure.Repository
                 return (new List<DriverReport>(), 0);
             }
 
-
             switch (query.OrderByOptions)
             {
                 case OrderByOptions.CreatedAt:
@@ -74,12 +75,13 @@ namespace SmartMicrobus.Infrastructure.Repository
                     break;
             }
 
-
             // Apply pagination
-            var skip = (query.PageNumber - 1) * query.PageSize;
+            var pageNumber = query.PageNumber < 1 ? 1 : query.PageNumber;
+            var pageSize = query.PageSize < 1 ? 10 : query.PageSize;
+            var skip = (pageNumber - 1) * pageSize;
             var items = await queryable
                 .Skip(skip)
-                .Take(query.PageSize)
+                .Take(pageSize)
                 .ToListAsync();
 
             return (items, totalCount);
@@ -87,19 +89,38 @@ namespace SmartMicrobus.Infrastructure.Repository
 
         public async Task<DriverReport?> GetByIdWithReasonsAsync(Guid id, Guid stationId)
         {
+            if (id == Guid.Empty || stationId == Guid.Empty)
+                return null;
+
             return await _context.DriverReports
-                .Include(x => x.Driver)
-                    .ThenInclude(d => d.Microbus)
-                    .ThenInclude(m => m.Route)
+                .AsNoTracking()
                 .Include(x => x.Passenger)
                     .ThenInclude(p => p.ApplicationUser)
                 .Include(x => x.Driver)
-                    .ThenInclude(d => d.ApplicationUser)
+                    .ThenInclude(d => d!.ApplicationUser)
                 .Include(r => r.Reasons)
                     .ThenInclude(rr => rr.ReportReason)
-                .Where(x => x.Driver != null && x.Driver.Microbus != null && x.Driver.Microbus.Route != null && (x.Driver.Microbus.Route.FromStationId == stationId || x.Driver.Microbus.Route.ToStationId == stationId))
-                .FirstOrDefaultAsync(r => r.Id == id);
+                .FirstOrDefaultAsync(r => r.Id == id && r.StationId == stationId);
         }
+
+        public async Task<bool> TryUpdateStatusForStationAsync(
+            Guid reportId,
+            Guid stationId,
+            ReportStatus status,
+            DateTimeOffset? resolvedAt)
+        {
+            if (reportId == Guid.Empty || stationId == Guid.Empty)
+                return false;
+
+            var affected = await _context.DriverReports
+                .Where(r => r.Id == reportId && r.StationId == stationId)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(r => r.Status, status)
+                    .SetProperty(r => r.ResolvedAt, resolvedAt));
+
+            return affected == 1;
+        }
+
         public async Task<DriverReport?> GetByIdWithReasonsAsync(Guid id)
         {
             return await _context.DriverReports
@@ -114,7 +135,7 @@ namespace SmartMicrobus.Infrastructure.Repository
 
             return await _context.DriverReports.AnyAsync(r =>
                 r.PassengerId == passengerId &&
-                r.PlateNumber.ToLower() == plate &&
+                r.PlateNumber.Trim().ToLower() == plate &&
                 r.CreatedAt >= threshold
             );
         }

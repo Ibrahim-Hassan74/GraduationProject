@@ -192,7 +192,7 @@ graph TB
         HUBS["SignalR Hubs (4 hubs)"]
         MW["Middleware (Exception · Hangfire JWT)"]
         RT["Realtime Services (4 notification services)"]
-        FILT["Filters (CustomAuthorizeFilter)"]
+        FILT["Filters (Hangfire authorization · OpenAPI)"]
         PROG["Program.cs (DI · Pipeline · Config)"]
     end
 
@@ -254,6 +254,9 @@ erDiagram
     Station ||--o{ Queue : "has queues"
     Station ||--o{ Manager : "managed by"
     Station ||--o{ Staff : "staffed by"
+    Station |o--o{ Driver : "owns"
+    Station |o--o{ Microbus : "owns"
+    Station |o--o{ DriverReport : "responsible at submission"
 
     Route ||--o{ Queue : "has queue"
     Route ||--o{ Microbus : "serves"
@@ -307,6 +310,7 @@ erDiagram
 
     Microbus {
         Guid Id PK
+        Guid StationId FK
         string PlateNumber
         string QrCode
         string Model
@@ -318,6 +322,7 @@ erDiagram
 
     Trip {
         Guid Id PK
+        Guid StationId FK
         TripStatus Status
         DateTimeOffset StartTime
         DateTimeOffset EndTime
@@ -336,6 +341,7 @@ erDiagram
 
     DriverReport {
         Guid Id PK
+        Guid StationId FK
         string Description
         ReportStatus Status
         DateTimeOffset CreatedAt
@@ -398,7 +404,8 @@ sequenceDiagram
 | :--------------------- | :--------------------- | :------------------------ |
 | `sub` (NameIdentifier) | User.Id                | User identification       |
 | `role`                 | ASP.NET Identity Roles | RBAC authorization        |
-| `StationId` / `station_id` | Manager / staff assignment | Station-scoped operations |
+| `station_id` | Active manager or staff assignment | Station-scoped operations |
+| `StationId` | Legacy manager alias | Must match `station_id` when both appear |
 | `jti`                  | New GUID per token     | Token uniqueness          |
 
 ### Session lifecycle and upgrade
@@ -410,6 +417,14 @@ Logout, password resets, lockouts, account deletion and changes to roles or stat
 **Cutover requires signing in again.** Stop prior workers and API instances, verify the backup, run setup and restart the API. The migration discards legacy refresh credentials. Rolling back the schema cannot recover those credentials. Check client refresh behavior before rollout.
 
 Use a single API instance for the in-memory connection registry. Before scaling out, provide shared delivery and revocation across instances and repeat the passive-delivery tests across nodes.
+
+### Station access
+
+Manager and staff sessions require a station claim that matches the current assignment. During migration either spelling is accepted. Missing, repeated, malformed, conflicting or stale claims invalidate the session.
+
+Managers at either end can view a route and track an active trip on it. Only the origin station can change that direction or assign a vehicle to it. Managers can view and assign drivers and vehicles owned by their own station. Manager history includes only trips that departed from that station for a driver it currently owns. A driver's own history spans stations.
+
+Passengers can submit a report by plate without looking up private driver details. The plate must identify one vehicle with an assigned driver at the same verified station. Reports stay with that station after transfers. Passengers can still edit pending reports, but cannot switch a report to another station. See [existing database rollout](CONTRIBUTING.md#station-ownership-on-existing-databases) before upgrading.
 
 ### Authorization Matrix
 
@@ -458,9 +473,9 @@ Use a single API instance for the in-memory connection registry. Before scaling 
 | GET    | `/get-driver-queue`        | Driver  | Get queue position        |
 | POST   | `/end-trip`                | Driver  | End active trip           |
 | GET    | `/history`                 | Driver  | Paginated trip history    |
-| GET    | `/get-by-plate-number`     | —       | Lookup by plate           |
+| GET    | `/get-by-plate-number`     | Manager | Station-owned driver and vehicle |
 | POST   | `/location`                | Driver  | Update GPS location       |
-| GET    | `/location/{driverId}`     | Auth    | Get driver location + ETA |
+| GET    | `/location/{driverId}`     | Passenger, Admin, Manager | Active trip location and ETA. Managers must be at a route endpoint. |
 
 ### Staff (`/api/v1/Staff`)
 
@@ -494,14 +509,15 @@ Use a single API instance for the in-memory connection registry. Before scaling 
 | POST   | `/trips/{tripId}/extend`     | Manager | Grant one extension |
 | POST   | `/trips/{tripId}/confirm`    | Manager | Verify completion |
 | POST   | `/trips/{tripId}/cancel`     | Manager | Record an interrupted trip |
-| GET    | `/{driverId}/driver-history` | Manager | View any driver's history  |
+| GET    | `/{driverId}/driver-history` | Manager | Own drivers and local departures |
 
 ### Routes (`/api/v1/Routes`)
 
 | Method | Endpoint                        | Auth    | Description                    |
 | :----- | :------------------------------ | :------ | :----------------------------- |
 | GET    | `/`                             | —       | All routes (location data)     |
-| GET    | `/all`                          | Manager | Paginated routes for station   |
+| GET    | `/all`                          | Manager | Incoming and outgoing routes   |
+| GET    | `/{routeId}`                    | Manager | Route details at either endpoint |
 | GET    | `/destinations`                 | —       | Destinations from a station    |
 | GET    | `/{routeId}/summary`            | —       | Route summary (fare, distance) |
 | GET    | `/{routeId}/station-microbuses` | —       | Available microbuses           |
@@ -843,7 +859,7 @@ GraduationProject/
 │   ├── Hubs/                 # 4 SignalR WebSocket hubs
 │   ├── Realtime/             # 4 notification service implementations
 │   ├── Middleware/           # ExceptionHandling + HangfireTokenCookie
-│   └── Filters/              # CustomAuthorizeFilter
+│   └── Filters/              # Hangfire authorization and OpenAPI
 ├── SmartMicrobus.Core/
 │   ├── Domain/
 │   │   ├── Entities/         # 16 domain entities

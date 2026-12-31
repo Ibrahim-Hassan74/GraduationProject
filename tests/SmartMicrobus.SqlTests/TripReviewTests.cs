@@ -241,7 +241,7 @@ public sealed partial class TripTests
             return new RouteResult { Duration = 10, Coordinates = [] };
         }
 
-        public Task BroadcastDriverLocationAsync(Guid driverId, RouteResultDTO routeResult)
+        public Task BroadcastDriverLocationAsync(Guid driverId, RouteResultDTO routeResult, Guid origin, Guid destination)
         {
             Broadcasts++;
             return Task.CompletedTask;

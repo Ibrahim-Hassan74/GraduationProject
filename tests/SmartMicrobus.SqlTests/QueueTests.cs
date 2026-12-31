@@ -105,7 +105,7 @@ public sealed class QueueTests(SqlServerFixture server)
         Assert.True((await s.AddRoute(s.Destination, s.Origin, 17)).Success);
         var reverse = await s.Read(db => db.Queues.Include(q => q.Route).SingleAsync(q => q.StationId == s.Destination));
         Assert.Equal(17, reverse.Route.Price);
-        Assert.True((await s.Run<IRoutesService, ApiResponse>(r => r.DeleteRouteAsync(reverse.RouteId))).Success);
+        Assert.True((await s.Run<IRoutesService, ApiResponse>(r => r.DeleteRouteAsync(reverse.RouteId, s.Destination))).Success);
         Assert.Equal(forward.Id, await s.Read(db => db.Queues.Select(q => q.Id).SingleAsync()));
     }
 
@@ -142,7 +142,7 @@ public sealed class QueueTests(SqlServerFixture server)
         Assert.True((await s.Enter(buses[10])).Success);
         Assert.Equal(9, s.Events.Added.Last().Position);
         await AssertQueue(s, buses[10], 9);
-        Assert.False((await s.Run<IRoutesService, ApiResponse>(r => r.DeleteRouteAsync(departing.RouteId))).Success);
+        Assert.False((await s.Run<IRoutesService, ApiResponse>(r => r.DeleteRouteAsync(departing.RouteId, s.Origin))).Success);
         Assert.Equal(11, await s.Read(db => db.QueueItems.CountAsync()));
     }
 
@@ -219,7 +219,7 @@ public sealed class QueueTests(SqlServerFixture server)
         {
             var reverse = await s.Read(db => db.Routes.SingleAsync(r => r.FromStationId == s.Destination));
             var results = await Race(() => s.Enter(bus, s.Destination),
-                () => s.Run<IRoutesService, ApiResponse>(r => r.DeleteRouteAsync(reverse.Id)));
+                () => s.Run<IRoutesService, ApiResponse>(r => r.DeleteRouteAsync(reverse.Id, s.Destination)));
             Assert.Single(results, result => result.Success);
             bool entered = results[0].Success;
             Assert.Equal(entered, await s.Read(db => db.Routes.AnyAsync(r => r.Id == reverse.Id)));

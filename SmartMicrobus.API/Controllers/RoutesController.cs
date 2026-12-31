@@ -27,7 +27,8 @@ namespace SmartMicrobus.API.Controllers
         [Authorize(Roles = nameof(UserRole.Manager))]
         public async Task<IActionResult> GetPaginated([FromQuery] RouteQuery query)
         {
-            var stationId = Guid.Parse(User.FindFirst("StationId")?.Value);
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
             var response = await _routeService.GetPaginatedRoutesAsync(query, stationId);
             if (!response.Success)
                 return ToActionResult(response);
@@ -83,11 +84,8 @@ namespace SmartMicrobus.API.Controllers
         [Authorize(Roles = nameof(UserRole.Manager))]
         public async Task<IActionResult> AddRoute([FromBody] RouteAddRequest routeAddRequest)
         {
-            var stationIdValue = User.FindFirst("StationId")?.Value;
-            if (string.IsNullOrEmpty(stationIdValue) || !Guid.TryParse(stationIdValue, out Guid stationId))
-            {
-                return Unauthorized(new { Message = "Station ID not found or invalid." });
-            }
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
 
             var response = await _routeService.AddRouteAsync(stationId, routeAddRequest);
 
@@ -102,7 +100,9 @@ namespace SmartMicrobus.API.Controllers
         [Authorize(Roles = nameof(UserRole.Manager))]
         public async Task<IActionResult> UpdateRoute([FromBody] RouteUpdateRequest routeUpdateRequest)
         {
-            var response = await _routeService.UpdateRouteAsync(routeUpdateRequest);
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
+            var response = await _routeService.UpdateRouteAsync(routeUpdateRequest, stationId);
 
             if (!response.Success)
                 return ToActionResult(response);
@@ -114,7 +114,9 @@ namespace SmartMicrobus.API.Controllers
         [Authorize(Roles = nameof(UserRole.Manager))]
         public async Task<IActionResult> DeleteRoute([FromQuery] Guid routeId)
         {
-            var response = await _routeService.DeleteRouteAsync(routeId);
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
+            var response = await _routeService.DeleteRouteAsync(routeId, stationId);
             if (!response.Success)
                 return ToActionResult(response);
             return Ok(response.Message);
@@ -130,7 +132,8 @@ namespace SmartMicrobus.API.Controllers
         [Authorize(Roles = nameof(UserRole.Manager))]
         public async Task<IActionResult> GetRouteById([FromRoute]Guid routeId)
         {
-            var stationId = Guid.Parse(User.FindFirst("StationId")?.Value);
+            if (!User.TryGetStationId(out var stationId))
+                return Forbid();
             var result = await _routeService.GetRouteByIdAsync(routeId, stationId);
 
             if (!result.Success)

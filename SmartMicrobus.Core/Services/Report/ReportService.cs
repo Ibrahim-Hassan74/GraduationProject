@@ -22,21 +22,28 @@ namespace SmartMicrobus.Core.Services.Report
         private readonly IReportReasonRepository _reasonRepository;
         private readonly IMapper _mapper;
         private readonly IStringLocalizer<ReportService> _localizer;
-        private readonly ICustomWhatsAppService _customWhatsAppService;
+        private readonly IBackgroundJobClient _backgroundJobClient;
         private readonly UserManager<ApplicationUser> _userManager;
-        public ReportService(IUnitOfWork unitOfWork, IMapper mapper, IStringLocalizer<ReportService> localizer, ICustomWhatsAppService customWhatsAppService, UserManager<ApplicationUser> userManager)
+        public ReportService(
+            IUnitOfWork unitOfWork,
+            IMapper mapper,
+            IStringLocalizer<ReportService> localizer,
+            IBackgroundJobClient backgroundJobClient,
+            UserManager<ApplicationUser> userManager)
         {
             _unitOfWork = unitOfWork;
             _reportRepository = unitOfWork.ReportRepository;
             _reasonRepository = unitOfWork.ReportReasonRepository;
             _mapper = mapper;
             _localizer = localizer;
-            _customWhatsAppService = customWhatsAppService;
+            _backgroundJobClient = backgroundJobClient;
             _userManager = userManager;
         }
 
         public async Task<ApiResponse> GetAllReportsAsync(GetReportsQuery query, Guid stationId)
         {
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden("Invalid station.");
 
             var (items, totalCount) = await _reportRepository.GetPagedReportsForAdminAsync(query, stationId);
 
@@ -55,6 +62,9 @@ namespace SmartMicrobus.Core.Services.Report
 
         public async Task<ApiResponse> GetReportByIdForAdminAsync(Guid reportId, Guid stationId)
         {
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden("Invalid station.");
+
             var report = await _reportRepository.GetByIdWithReasonsAsync(reportId, stationId);
 
             if (report == null)
@@ -65,18 +75,19 @@ namespace SmartMicrobus.Core.Services.Report
             return ApiResponseFactory.Success(_localizer["ReportRetrieved"], reportResponse);
         }
 
-        public async Task<ApiResponse> UpdateReportStatusAsync(Guid reportId, UpdateReportStatusRequest request)
+        public async Task<ApiResponse> UpdateReportStatusAsync(Guid reportId, Guid stationId, UpdateReportStatusRequest request)
         {
-            var report = await _reportRepository.GetByIdAsync(reportId);
+            if (stationId == Guid.Empty)
+                return ApiResponseFactory.Forbidden("Invalid station.");
 
-            if (report == null)
+            if (request is null || !Enum.IsDefined(request.Status))
+                return ApiResponseFactory.BadRequest("Invalid report status.");
+
+            var resolvedAt = request.Status == ReportStatus.Reviewed ? DateTimeOffset.UtcNow : (DateTimeOffset?)null;
+            var updated = await _reportRepository.TryUpdateStatusForStationAsync(reportId, stationId, request.Status, resolvedAt);
+
+            if (!updated)
                 return ApiResponseFactory.NotFound(_localizer["ReportNotFound"]);
-
-            report.Status = request.Status;
-            report.ResolvedAt = request.Status == ReportStatus.Reviewed ? DateTimeOffset.UtcNow : (DateTimeOffset?)null;
-
-            await _reportRepository.UpdateAsync(report);
-            await _unitOfWork.CompleteAsync();
 
             return ApiResponseFactory.Success(_localizer["ReportUpdated"]);
         }
@@ -87,13 +98,23 @@ namespace SmartMicrobus.Core.Services.Report
             if (!validate.Success)
                 return validate;
 
-            var driver = await _unitOfWork.MicrobusRepository.GetDriverAsync(request.PlateNumber);
-            if (driver is null)
+            var target = await _unitOfWork.MicrobusRepository.ResolveReportTargetByPlateAsync(request.PlateNumber);
+            if (target.Status == ReportTargetLookupStatus.NotFound)
                 return ApiResponseFactory.NotFound(
                     _localizer["Report_Invalid_Plate"]
                 );
 
-            var recentReports = await _reportRepository.HasRecentReportAsync(passengerId, request.PlateNumber);
+            if (target.Status != ReportTargetLookupStatus.Found ||
+                !target.DriverId.HasValue ||
+                !target.StationId.HasValue ||
+                string.IsNullOrWhiteSpace(target.PlateNumber))
+            {
+                return ApiResponseFactory.BadRequest(
+                    _localizer["Report_Invalid_Plate"]
+                );
+            }
+
+            var recentReports = await _reportRepository.HasRecentReportAsync(passengerId, target.PlateNumber);
 
             if (recentReports)
                 return ApiResponseFactory.Conflict(
@@ -109,9 +130,10 @@ namespace SmartMicrobus.Core.Services.Report
             var report = new DriverReport
             {
                 Id = Guid.NewGuid(),
+                StationId = target.StationId.Value,
                 PassengerId = passengerId,
-                DriverId = driver?.Id,
-                PlateNumber = request.PlateNumber,
+                DriverId = target.DriverId.Value,
+                PlateNumber = target.PlateNumber,
                 Description = request.Description,
                 CreatedAt = DateTimeOffset.UtcNow,
                 Status = ReportStatus.Pending
@@ -130,14 +152,12 @@ namespace SmartMicrobus.Core.Services.Report
             await _reportRepository.AddAsync(report);
             await _unitOfWork.CompleteAsync();
             var user = await _userManager.FindByIdAsync(passengerId.ToString());
-            if (user != null)
+            if (user != null && !string.IsNullOrWhiteSpace(user.PhoneNumber))
             {
-                BackgroundJob.Enqueue(() =>
-                    _customWhatsAppService.SendMessageAsync(
-                        user.PhoneNumber!,
-                        _localizer["Report_Submitted_Message"]
-                    )
-                );
+                var phoneNumber = user.PhoneNumber;
+                var message = _localizer["Report_Submitted_Message"].Value;
+                _backgroundJobClient.Enqueue<ICustomWhatsAppService>(service =>
+                    service.SendMessageAsync(phoneNumber, message));
             }
 
             return ApiResponseFactory.Success(
@@ -214,33 +234,38 @@ namespace SmartMicrobus.Core.Services.Report
             if (report.Status != ReportStatus.Pending)
                 return ApiResponseFactory.Conflict(_localizer["ReportUpdateOnlyPending"]);
 
-            var driver = await _unitOfWork.MicrobusRepository.GetDriverAsync(request.PlateNumber);
-            if (driver is null)
-                return ApiResponseFactory.BadRequest(_localizer["InvalidPlateNumber"]);
+            // A text edit must preserve the original driver even if the plate has been reassigned.
+            if (!string.Equals(report.PlateNumber.Trim(), request.PlateNumber.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                var target = await _unitOfWork.MicrobusRepository.ResolveReportTargetByPlateAsync(request.PlateNumber);
+                if (target.Status != ReportTargetLookupStatus.Found ||
+                    !report.StationId.HasValue || target.StationId != report.StationId ||
+                    !target.DriverId.HasValue || string.IsNullOrWhiteSpace(target.PlateNumber))
+                    return ApiResponseFactory.BadRequest(_localizer["InvalidPlateNumber"]);
+
+                report.PlateNumber = target.PlateNumber;
+                report.DriverId = target.DriverId.Value;
+            }
 
             var reasons = await _reasonRepository.GetByIdsAsync(request.ReasonIds);
             if (reasons == null || reasons.Count != request.ReasonIds.Count)
                 return ApiResponseFactory.BadRequest(_localizer["InvalidReasons"]);
 
-            report.PlateNumber = request.PlateNumber.Trim().ToUpper();
             report.Description = request.Description;
-            report.DriverId = driver.Id;
+            foreach (var removed in report.Reasons.Where(r => !request.ReasonIds.Contains(r.ReportReasonId)).ToList())
+                report.Reasons.Remove(removed);
 
-            report.Reasons.Clear();
-
-            foreach (var reason in reasons)
+            foreach (var reasonId in request.ReasonIds.Except(report.Reasons.Select(r => r.ReportReasonId)))
             {
                 report.Reasons.Add(new DriverReportReason
                 {
                     Id = Guid.NewGuid(),
                     DriverReportId = report.Id,
-                    ReportReasonId = reason.Id
+                    ReportReasonId = reasonId
                 });
             }
 
-            await _reportRepository.UpdateAsync(report);
             await _unitOfWork.CompleteAsync();
-
             return ApiResponseFactory.Success(_localizer["ReportUpdated"]);
         }
 

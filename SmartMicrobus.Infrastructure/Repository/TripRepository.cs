@@ -227,6 +227,32 @@ namespace SmartMicrobus.Infrastructure.Repository
             return new TripHistoryResponse(totalAmount, result, totalCount);
         }
 
+        public async Task<TripHistoryResponse> GetDriverTripsForStationAsync(
+            Guid driverId,
+            Guid stationId,
+            DriverHistoryRequest request)
+        {
+            if (driverId == Guid.Empty || stationId == Guid.Empty)
+                return new TripHistoryResponse(0m, new List<Trip>(), 0);
+
+            var trips = _context.Trips
+                .AsNoTracking()
+                .Include(x => x.Route)
+                .Where(x => x.DriverId == driverId &&
+                            x.Driver.StationId == stationId &&
+                            x.StationId == stationId &&
+                            x.StartedAt >= request.FromDate &&
+                            x.StartedAt < request.ToDate &&
+                            x.Status == TripStatus.Completed);
+
+            var totalAmount = await trips.SumAsync(x => (decimal?)x.TotalAmount) ?? 0m;
+            var totalCount = await trips.CountAsync();
+            var result = await ApplyPagination(trips.OrderByDescending(x => x.StartedAt), request)
+                .ToListAsync();
+
+            return new TripHistoryResponse(totalAmount, result, totalCount);
+        }
+
         private IQueryable<Trip> ApplyPagination(IQueryable<Trip> trips, DriverHistoryRequest query)
         {
             int pageNumber = query.PageNumber < 1 ? 1 : query.PageNumber;
@@ -318,14 +344,20 @@ namespace SmartMicrobus.Infrastructure.Repository
                 .ToListAsync();
         }
 
-        public async Task<List<Trip>> GetTripsByStationAndDateAsync(Guid stationId, DateTimeOffset startDate, DateTimeOffset endDate)
+        public async Task<List<StationTripExport>> GetTripsByStationAndDateAsync(
+            Guid stationId, DateTimeOffset startDate, DateTimeOffset endDate)
         {
+            if (stationId == Guid.Empty)
+                return [];
+
+            // Departure accounting survives transfers. Only project details still owned by this station.
             return await _context.Trips
-                .Include(t => t.Driver)
-                    .ThenInclude(d => d.ApplicationUser)
-                .Include(t => t.Microbus)
-                .Include(t => t.Route)
                 .Where(t => t.StationId == stationId && t.StartedAt >= startDate && t.StartedAt <= endDate)
+                .Select(t => new StationTripExport(
+                    t.Id,
+                    t.Driver.StationId == stationId ? t.Driver.ApplicationUser.DisplayName : null,
+                    t.Microbus.StationId == stationId ? t.Microbus.PlateNumber : null,
+                    t.Route.FromEn, t.Route.ToEn, t.StartedAt, t.EndedAt, t.DistanceKm, t.TotalAmount, t.Status))
                 .ToListAsync();
         }
     }
