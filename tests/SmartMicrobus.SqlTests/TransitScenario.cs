@@ -29,8 +29,9 @@ internal sealed class TransitScenario : IAsyncDisposable
     public Guid Origin { get; } = Guid.NewGuid();
     public Guid Destination { get; } = Guid.NewGuid();
     public Recorder Events { get; } = new();
+    public ScenarioClock Clock { get; } = new();
 
-    public TransitScenario(SqlServerFixture server)
+    public TransitScenario(SqlServerFixture server, Action<IServiceCollection>? configure = null)
     {
         var sql = server.NewDatabase();
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
@@ -39,6 +40,7 @@ internal sealed class TransitScenario : IAsyncDisposable
             ["Osrm:BaseUrl"] = "https://example.invalid/"
         }).Build();
         var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(Clock);
         services.AddSingleton<IConfiguration>(config);
         services.AddLogging();
         services.AddLocalization();
@@ -50,6 +52,7 @@ internal sealed class TransitScenario : IAsyncDisposable
         services.AddSingleton<IRouteTrackingNotificationService>(Events);
         services.AddSingleton<IDashboardNotificationService>(Events);
         services.AddSingleton<IBackgroundJobClient>(Events);
+        configure?.Invoke(services);
         _services = services.BuildServiceProvider(validateScopes: true);
     }
 
@@ -142,6 +145,9 @@ internal sealed class Recorder : IQueueNotificationService, IRouteTrackingNotifi
     public ConcurrentQueue<QueueItemResponse> Added { get; } = new();
     public ConcurrentQueue<Guid> Removed { get; } = new();
     public ConcurrentQueue<Job> Scheduled { get; } = new();
+    public ConcurrentQueue<Guid> ClearedEtas { get; } = new();
+    public bool RejectSchedule { get; set; }
+    public bool RejectAlerts { get; set; }
 
     public Task NotifyDriverAdded(Guid queueId, QueueItemResponse driver)
     {
@@ -155,16 +161,36 @@ internal sealed class Recorder : IQueueNotificationService, IRouteTrackingNotifi
         return Task.CompletedTask;
     }
 
+    public ConcurrentQueue<(Guid Driver, Guid Trip, string Stage, DateTimeOffset ExpiresAt)> Alerts { get; } = new();
+    public Task SendTripAlert(Guid driverId, Guid tripId, string stage, DateTimeOffset expiresAt)
+    {
+        if (RejectAlerts) throw new InvalidOperationException("Simulated SignalR outage");
+        Alerts.Enqueue((driverId, tripId, stage, expiresAt));
+        return Task.CompletedTask;
+    }
     public Task SendDashboard(Guid driverId, DriverDashboardDTO dashboard) => Task.CompletedTask;
     public Task NotifyRouteUpdated(Guid routeId) => Task.CompletedTask;
-    public Task UpdateDriverEtaAsync(Guid routeId, Guid driverId, int etaMinutes) => Task.CompletedTask;
-    public void RemoveDriverEta(Guid routeId, Guid driverId) { }
+    public ConcurrentQueue<Guid> UpdatedEtas { get; } = new();
+    public Task UpdateTripEtaAsync(Guid routeId, Guid tripId, int etaMinutes)
+    {
+        UpdatedEtas.Enqueue(tripId);
+        return Task.CompletedTask;
+    }
+    public void RemoveTripEta(Guid routeId, Guid tripId) => ClearedEtas.Enqueue(tripId);
 
     public string Create(Job job, IState state)
     {
+        if (RejectSchedule) throw new InvalidOperationException("Simulated scheduler outage");
         Scheduled.Enqueue(job);
         return Guid.NewGuid().ToString("N");
     }
 
     public bool ChangeState(string jobId, IState state, string expectedState) => throw new NotSupportedException();
+}
+
+internal sealed class ScenarioClock : TimeProvider
+{
+    private DateTimeOffset _now = DateTimeOffset.UtcNow;
+    public override DateTimeOffset GetUtcNow() => _now;
+    public void Advance(TimeSpan duration) => _now += duration;
 }

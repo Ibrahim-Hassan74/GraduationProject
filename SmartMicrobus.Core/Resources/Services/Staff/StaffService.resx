@@ -147,4 +147,10 @@
 	<data name="StationsNotFound" xml:space="preserve">
 		<value>The selected start or destination station could not be found.</value>
 </data>
+	<data name="ActiveTripAlreadyExists" xml:space="preserve">
+		<value>Driver or microbus already has an active trip.</value>
+	</data>
+	<data name="ActiveTripArrivalMismatch" xml:space="preserve">
+		<value>Active trip does not match this driver, microbus, or destination station.</value>
+	</data>
 </root>

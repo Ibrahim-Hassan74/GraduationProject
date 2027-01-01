@@ -12,14 +12,57 @@ using SmartMicrobus.Core.ServiceContracts.Staff;
 using SmartMicrobus.Core.Enums;
 using SmartMicrobus.Core.Helper;
 using SmartMicrobus.Core.ServiceContracts.Driver;
-using SmartMicrobus.Core.ServiceContracts.Manager;
+using SmartMicrobus.Core.DTO.Trip;
 using System.Security.Claims;
 
 namespace SmartMicrobus.API.Controllers
 {
     [Authorize(Roles = nameof(UserRole.Manager))]
-    public class ManagerController(IManagerService managerService, IStaffService staffService, ITripService tripService) : CustomControllerBase
+    public class ManagerController(IManagerService managerService, IStaffService staffService, ITripService tripService,
+        ITripReviewService tripReviews) : CustomControllerBase
     {
+        /// <summary>Lists overdue and expired trips at the manager's departure station, 50 per page.</summary>
+        [HttpGet("trips/overdue")]
+        public async Task<IActionResult> OverdueTrips([FromQuery] int page = 1) =>
+            GetReviewer() is { } manager
+                ? ToActionResult(await tripReviews.ListAsync(manager, page))
+                : Forbid();
+
+        /// <summary>Extends an overdue trip once by 1 to 120 minutes.</summary>
+        [HttpPost("trips/{tripId:guid}/extend")]
+        public Task<IActionResult> ExtendTrip(Guid tripId, [FromBody] TripReviewRequest request) =>
+            ReviewTrip(tripId, TripReviewAction.Extend, request);
+
+        /// <summary>Verifies completion so the trip counts toward earnings.</summary>
+        [HttpPost("trips/{tripId:guid}/confirm")]
+        public Task<IActionResult> ConfirmTrip(Guid tripId, [FromBody] TripReviewRequest request) =>
+            ReviewTrip(tripId, TripReviewAction.Confirm, request);
+
+        /// <summary>Closes an interrupted trip without counting it as completed.</summary>
+        [HttpPost("trips/{tripId:guid}/cancel")]
+        public Task<IActionResult> CancelTrip(Guid tripId, [FromBody] TripReviewRequest request) =>
+            ReviewTrip(tripId, TripReviewAction.Cancel, request);
+
+        private async Task<IActionResult> ReviewTrip(Guid tripId, TripReviewAction action, TripReviewRequest request) =>
+            GetReviewer() is { } manager
+                ? ToActionResult(await tripReviews.ReviewAsync(manager, tripId, action, request))
+                : Forbid();
+
+        private ReviewingManager? GetReviewer()
+        {
+            if (!Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) || id == Guid.Empty)
+                return null;
+            Guid? station = null;
+            foreach (var claim in User.Claims.Where(c => c.Type is "StationId" or CustomClaims.StationId))
+            {
+                if (!Guid.TryParse(claim.Value, out var value) || value == Guid.Empty ||
+                    (station.HasValue && station != value))
+                    return null;
+                station = value;
+            }
+            return station is Guid stationId ? new ReviewingManager(id, stationId) : null;
+        }
+
         [HttpPost]
         [Route("add-driver")]
         public async Task<IActionResult> AddDriver([FromBody] DriverAddRequest driverAddRequest)

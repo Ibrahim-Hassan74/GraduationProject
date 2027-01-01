@@ -1,8 +1,10 @@
+using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using SmartMicrobus.Core.Domain.Entities;
 using SmartMicrobus.Core.DTO.Driver;
 using SmartMicrobus.Core.DTO.Trip;
 using SmartMicrobus.Core.Enums;
+using SmartMicrobus.Core.Helper;
 using SmartMicrobus.Core.RepositoryContracts;
 using SmartMicrobus.Infrastructure.Data;
 
@@ -20,14 +22,183 @@ namespace SmartMicrobus.Infrastructure.Repository
         {
             return await _context.Trips.AnyAsync(t => t.RouteId == routeId);
         }
-        public async Task<Trip?> GetActiveTripAsync(Guid driverId)
+        public Task<Trip?> GetActiveTripAsync(Guid driverId)
+        {
+            return _context.Trips
+                .AsNoTracking()
+                .Include(t => t.Route)
+                .SingleOrDefaultAsync(t => t.DriverId == driverId && t.Status == TripStatus.Started);
+        }
+
+        public async Task<List<Trip>> GetStartedTripsForDriverOrMicrobusAsync(Guid driverId, Guid microbusId)
         {
             return await _context.Trips
-                .Include(x => x.Route)
-                .FirstOrDefaultAsync(x =>
-                    x.DriverId == driverId &&
-                    x.Status == TripStatus.Started);
+                .AsNoTracking()
+                .Include(t => t.Route)
+                .Where(t =>
+                    t.Status == TripStatus.Started &&
+                    (t.DriverId == driverId || t.MicrobusId == microbusId))
+                .ToListAsync();
         }
+
+        public async Task<bool> ExistsStartedForDriverOrMicrobusAsync(Guid driverId, Guid microbusId)
+        {
+            return await _context.Trips
+                .AsNoTracking()
+                .AnyAsync(t =>
+                    t.Status == TripStatus.Started &&
+                    (t.DriverId == driverId || t.MicrobusId == microbusId));
+        }
+
+        public async Task<bool> TryCompleteStartedTripAsync(
+            Guid tripId,
+            Guid driverId,
+            DateTimeOffset endedAt,
+            string completionReason,
+            Guid? microbusId = null)
+        {
+            var query = _context.Trips.Where(t =>
+                t.Id == tripId &&
+                t.DriverId == driverId &&
+                t.Status == TripStatus.Started);
+
+            if (microbusId.HasValue)
+            {
+                query = query.Where(t => t.MicrobusId == microbusId.Value);
+            }
+
+            var affected = await query.ExecuteUpdateAsync(setters => setters
+                .SetProperty(t => t.Status, TripStatus.Completed)
+                .SetProperty(t => t.EndedAt, endedAt)
+                .SetProperty(t => t.CompletionReason, completionReason));
+
+            return affected == 1;
+        }
+
+        public async Task<bool> TrySetScheduledJobIdAsync(Guid tripId, string jobId)
+        {
+            var affected = await _context.Trips
+                .Where(t =>
+                    t.Id == tripId &&
+                    t.Status == TripStatus.Started &&
+                    t.OverdueAt == null &&
+                    t.ScheduledJobId == null)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(t => t.ScheduledJobId, jobId));
+
+            return affected == 1;
+        }
+
+        private static readonly Expression<Func<Trip, DueTripSnapshot>> ToLifecycleSnapshot = t =>
+            new DueTripSnapshot(
+                t.Id,
+                t.DriverId,
+                t.RouteId,
+                t.Route.FromStationId,
+                t.Route.ToStationId,
+                t.ExpectedEndAt,
+                t.OverdueAt,
+                t.ReminderSentAt,
+                t.ExpiresAt);
+
+        public Task<DueTripSnapshot?> GetStartedTripForLifecycleAsync(Guid tripId) =>
+            _context.Trips
+                .AsNoTracking()
+                .Where(t => t.Id == tripId && t.Status == TripStatus.Started)
+                .Select(ToLifecycleSnapshot)
+                .SingleOrDefaultAsync();
+
+        public Task<List<DueTripSnapshot>> GetDueStartedTripsAsync(DateTimeOffset now)
+        {
+            var reminderCutoff = now - TripDeadlines.ReminderDelay;
+            return _context.Trips
+                .AsNoTracking()
+                .Where(t =>
+                    t.Status == TripStatus.Started &&
+                    ((t.ExpiresAt != null && t.ExpiresAt <= now) ||
+                     (t.ExpectedEndAt != null && t.OverdueAt == null && t.ExpectedEndAt <= now) ||
+                     (t.ExpectedEndAt != null && t.ExpiresAt != null && t.ReminderSentAt == null && t.ExpectedEndAt <= reminderCutoff)))
+                .OrderBy(t => t.ExpiresAt ?? t.ExpectedEndAt)
+                .ThenBy(t => t.Id)
+                .Select(ToLifecycleSnapshot)
+                .ToListAsync();
+        }
+
+        public async Task<bool> TryMarkOverdueIfStartedAsync(
+            Guid tripId, DateTimeOffset now, DateTimeOffset? expectedExpiresAt)
+        {
+            var reminderCutoff = now - TripDeadlines.ReminderDelay;
+            var affected = await _context.Trips
+                .Where(t => t.Id == tripId && t.Status == TripStatus.Started &&
+                    t.OverdueAt == null && t.ReminderSentAt == null && t.ExpectedEndAt <= now &&
+                    t.ExpiresAt == expectedExpiresAt &&
+                    (t.ExpiresAt == null || (t.ExpiresAt > now && t.ExpectedEndAt > reminderCutoff)))
+                .ExecuteUpdateAsync(setters => setters.SetProperty(t => t.OverdueAt, now));
+            return affected == 1;
+        }
+
+        public async Task<bool> TryMarkReminderSentAsync(
+            Guid tripId,
+            DateTimeOffset now,
+            DateTimeOffset expectedExpiresAt)
+        {
+            var reminderCutoff = now - TripDeadlines.ReminderDelay;
+            var affected = await _context.Trips
+                .Where(t =>
+                    t.Id == tripId &&
+                    t.Status == TripStatus.Started &&
+                    t.ReminderSentAt == null &&
+                    t.ExpectedEndAt != null &&
+                    t.ExpectedEndAt <= reminderCutoff &&
+                    t.ExpiresAt != null &&
+                    t.ExpiresAt == expectedExpiresAt &&
+                    t.ExpiresAt > now)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(t => t.OverdueAt, t => t.OverdueAt ?? now)
+                    .SetProperty(t => t.ReminderSentAt, now));
+
+            return affected == 1;
+        }
+
+        public async Task<bool> TryExpireStartedTripAsync(
+            Guid tripId,
+            DateTimeOffset now,
+            DateTimeOffset expectedExpiresAt)
+        {
+            var affected = await _context.Trips
+                .Where(t =>
+                    t.Id == tripId &&
+                    t.Status == TripStatus.Started &&
+                    t.ExpiresAt != null &&
+                    t.ExpiresAt == expectedExpiresAt &&
+                    t.ExpiresAt <= now)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(t => t.Status, TripStatus.Expired)
+                    .SetProperty(t => t.EndedAt, now)
+                    .SetProperty(t => t.CompletionReason, TripCompletionReasons.Timeout)
+                    .SetProperty(t => t.OverdueAt, t => t.OverdueAt ?? now));
+
+            return affected == 1;
+        }
+
+        public async Task<List<(Guid TripId, DateTimeOffset ExpectedEndAt)>> GetStartedTripsMissingScheduleAsync(DateTimeOffset now)
+        {
+            var trips = await _context.Trips
+                .AsNoTracking()
+                .Where(t =>
+                    t.Status == TripStatus.Started &&
+                    t.OverdueAt == null &&
+                    t.ScheduledJobId == null &&
+                    t.ExpectedEndAt != null &&
+                    t.ExpectedEndAt > now &&
+                    (t.ExpiresAt == null || t.ExpiresAt > now))
+                .OrderBy(t => t.ExpectedEndAt)
+                .Select(t => new { t.Id, ExpectedEndAt = t.ExpectedEndAt!.Value })
+                .ToListAsync();
+
+            return trips.Select(t => (t.Id, t.ExpectedEndAt)).ToList();
+        }
+
         public async Task<Trip?> GetTripByDriverIdAsync(Guid driverId)
         {
             return await _context.Trips

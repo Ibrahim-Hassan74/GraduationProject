@@ -10,13 +10,13 @@ namespace SmartMicrobus.Core.ServiceContracts.Route
 
         /// <summary>
         /// Called from LocationTrackingService on every GPS update.
-        /// Tracks per-driver ETA and broadcasts the minimum to route subscribers.
+        /// Tracks per-trip ETA and broadcasts the minimum to route subscribers.
         /// </summary>
-        Task UpdateDriverEtaAsync(Guid routeId, Guid driverId, int etaMinutes);
+        Task UpdateTripEtaAsync(Guid routeId, Guid tripId, int etaMinutes);
 
         /// <summary>
         /// Called when a driver's trip ends — removes their ETA from tracking.
         /// </summary>
-        void RemoveDriverEta(Guid routeId, Guid driverId);
+        void RemoveTripEta(Guid routeId, Guid tripId);
     }
 }

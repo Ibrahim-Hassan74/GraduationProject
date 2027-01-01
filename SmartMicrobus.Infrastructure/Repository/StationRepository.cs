@@ -54,7 +54,7 @@ namespace SmartMicrobus.Infrastructure.Repository
                 .CountAsync();
 
             var todayTripsQuery = _context.Trips
-                .Where(t => t.StationId == stationId && t.StartedAt >= todayStart && t.StartedAt < todayEnd && t.Status != TripStatus.Cancelled);
+                .Where(t => t.StationId == stationId && t.StartedAt >= todayStart && t.StartedAt < todayEnd && t.Status == TripStatus.Completed);
 
             dto.CompletedTripsToday = await todayTripsQuery.CountAsync();
             dto.TotalPassengersToday = await todayTripsQuery.SumAsync(t => (int?)t.PassengerCount) ?? 0;

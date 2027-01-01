@@ -277,7 +277,7 @@ erDiagram
         Guid Id PK
         string DisplayName
         string PhoneNumber
-        string RefreshToken
+        string RefreshTokenHash
         bool IsDeleted
     }
 
@@ -351,7 +351,7 @@ erDiagram
 | `UserRole`              | Admin, Manager, Staff, Driver, Passenger, Owner | JWT claims, `[Authorize]` |
 | `DriverDashboardStatus` | Available, InQueue, OnTrip                      | Driver mobile app         |
 | `QueueStatus`           | Waiting, YourTurn, Skipped, InTrip              | Queue management          |
-| `TripStatus`            | Started, Completed, Cancelled                   | Trip lifecycle            |
+| `TripStatus`            | Started, Completed, Cancelled, Expired          | Trip lifecycle            |
 | `ReportStatus`          | Pending, Reviewed                               | Complaint resolution      |
 | `TransportMode`         | Driving, Walking                                | OSRM route queries        |
 
@@ -380,14 +380,16 @@ sequenceDiagram
     User->>API: POST /confirm-account {phone, otp}
     API->>AuthService: ConfirmAccountAsync()
     AuthService->>Identity: Verify hashed OTP
-    AuthService->>JWT: Generate JWT + RefreshToken
-    API-->>User: 200 OK {accessToken, refreshToken}
+    API-->>User: Account confirmed
+    User->>API: POST /login
+    AuthService->>JWT: Issue access and refresh tokens
+    API-->>User: 200 OK {token, refreshToken}
 
-    User->>API: POST /generate-new-jwt-token
+    User->>API: POST /generate-new-jwt-token {token, refreshToken}
     API->>AuthService: RefreshTokenAsync()
     AuthService->>Identity: Validate + Rotate RefreshToken
     AuthService->>JWT: Generate new JWT
-    API-->>User: 200 OK {newAccessToken, newRefreshToken}
+    API-->>User: 200 OK {token, refreshToken}
 ```
 
 ### JWT Claims
@@ -396,8 +398,18 @@ sequenceDiagram
 | :--------------------- | :--------------------- | :------------------------ |
 | `sub` (NameIdentifier) | User.Id                | User identification       |
 | `role`                 | ASP.NET Identity Roles | RBAC authorization        |
-| `StationId`            | Manager/Staff entity   | Station-scoped operations |
+| `StationId` / `station_id` | Manager / staff assignment | Station-scoped operations |
 | `jti`                  | New GUID per token     | Token uniqueness          |
+
+### Session lifecycle and upgrade
+
+The API keeps one refresh token hash per user. A new login replaces the previous refresh token. Clients must serialize refresh calls and persist both returned tokens together. A refresh token can be used once, including when two requests arrive concurrently. If the response is lost and the previous token has already been consumed, sign in again. An expired access token can accompany a valid refresh token.
+
+Logout, password resets, lockouts, account deletion and changes to roles or station assignments invalidate earlier sessions. Protected requests and hub invocations check current account state. The driver dashboard, driver queue and location hubs also check subscriptions before private delivery. Reconnect protected hubs with a fresh access token after expiry. Anonymous route tracking remains public.
+
+**Cutover requires signing in again.** Stop prior workers and API instances, verify the backup, run setup and restart the API. The migration discards legacy refresh credentials. Rolling back the schema cannot recover those credentials. Check client refresh behavior before rollout.
+
+Use a single API instance for the in-memory connection registry. Before scaling out, provide shared delivery and revocation across instances and repeat the passive-delivery tests across nodes.
 
 ### Authorization Matrix
 
@@ -430,7 +442,7 @@ sequenceDiagram
 | POST   | `/verify-otp`             | —      | Verify reset OTP            |
 | POST   | `/reset-password`         | —      | Set new password            |
 | POST   | `/generate-new-jwt-token` | —      | Refresh JWT                 |
-| POST   | `/logout`                 | Bearer | Invalidate refresh token    |
+| POST   | `/logout`                 | Bearer | Revoke account sessions     |
 | GET    | `/me`                     | Bearer | Get current user profile    |
 | PATCH  | `/upload-photo`           | Bearer | Upload profile photo        |
 | DELETE | `/delete-photo`           | Bearer | Remove profile photo        |
@@ -478,6 +490,10 @@ sequenceDiagram
 | GET    | `/export-station-microbuses` | Manager | Excel: all microbuses      |
 | GET    | `/export-reports`            | Manager | Excel: reports             |
 | POST   | `/check-in`                  | Manager | QR scan (manager role)     |
+| GET    | `/trips/overdue?page=1`      | Manager | Pending reviews, 50 per page |
+| POST   | `/trips/{tripId}/extend`     | Manager | Grant one extension |
+| POST   | `/trips/{tripId}/confirm`    | Manager | Verify completion |
+| POST   | `/trips/{tripId}/cancel`     | Manager | Record an interrupted trip |
 | GET    | `/{driverId}/driver-history` | Manager | View any driver's history  |
 
 ### Routes (`/api/v1/Routes`)
@@ -580,7 +596,33 @@ sequenceDiagram
 | Job                    | Schedule                     | Description                                                  |
 | :--------------------- | :--------------------------- | :----------------------------------------------------------- |
 | **Daily Queue Reset**  | Midnight in `Africa/Cairo` | Resets counters only for empty queues. Waiting drivers keep their order and join times. |
-| **Trip Auto-Complete** | Delayed (per trip)           | Marks trip as Completed after estimated travel time          |
+| **Trip overdue check** | At the estimated arrival time | Marks the specific trip overdue once if it is still open. |
+| **Trip reconciliation** | Every five minutes | Recovers missed schedules, sends due reminders and releases expired trips. |
+
+### Trip deadlines and review
+
+Checkout saves an estimated arrival time using 30 km/h and schedules a trip-specific check after commit. Drivers can end a trip manually. Checking the same driver and bus into the destination's outbound queue also completes it. If the return route is missing, the driver can still finish manually.
+
+| Time | Effect on an open trip |
+| --- | --- |
+| Estimated arrival | Flag the trip as overdue. It remains active and appears in the departure manager's review list. |
+| 30 minutes past arrival estimate | Remind the driver once. |
+| Estimated arrival plus the greater of two hours or the original estimated duration | Set `Expired` (4), record `EndedAt` and reason `Timeout`, release the driver and vehicle, and clear live tracking. |
+
+A 15 km trip expires 2½ hours after checkout. A 90 km trip expires after 6 hours. Reconciliation acts on the next run, so allow up to five minutes under normal operation. After downtime, a trip past its cutoff expires without a burst of old alerts. The driver dashboard emits `TripAlert` with `tripId`, `stage` (`Overdue`, `Reminder` or `Expired`) and `expiresAt`. SignalR delivery is best effort. Refresh the dashboard after reconnecting to see the current state.
+
+The departure station manager can review open overdue trips and unresolved expired trips at `GET /api/v1/Manager/trips/overdue`. Post `{"reason":"Traffic","extensionMinutes":60}` to `/api/v1/Manager/trips/{tripId}/extend` before the cutoff. One extension of 1–120 minutes moves the cutoff and preserves the original ETA. For `/confirm` or `/cancel`, send only a reason of 1–500 characters. Both decisions are final. The API records the actor, time and reason for each action. Confirming an expired trip preserves its closure time and records the later review separately. Only completed trips count toward completed totals and earnings.
+
+The migration calculates expiry from stored timestamps. Older active trips without an ETA get a two-hour review window from migration and keep their ETA unknown. Check the backlog before starting workers. The rollback guard stops schema downgrade if it would lose an expiry or review record. Use a verified backup in that case.
+
+```sql
+SELECT Id, DriverId, MicrobusId, StationId, Status, StartedAt, ExpectedEndAt, ExpiresAt, OverdueAt
+FROM dbo.Trips
+WHERE Status = 4 OR (Status = 1 AND (ExpectedEndAt IS NULL OR ExpectedEndAt <= SYSUTCDATETIME()))
+ORDER BY StartedAt;
+```
+
+Before upgrading a supported database, pause writers and old workers, verify a restorable backup and inventory open trips, scheduled jobs and retries. The migration stops on multiple started trips for a driver or vehicle. Resolve conflicts from verified records. After setup, start compatible workers and check reconciliation. Legacy `EndTripAsync(driverId)` jobs log and return without changing trips. Keep that handler until pending jobs and retries have drained. On rollback, keep workers stopped while restoring the matching application and database together.
 
 ---
 

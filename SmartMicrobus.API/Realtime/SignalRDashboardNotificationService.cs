@@ -5,21 +5,15 @@ using SmartMicrobus.Core.ServiceContracts.Notification;
 
 namespace SmartMicrobus.API.Realtime
 {
-    public class SignalRDashboardNotificationService : IDashboardNotificationService
+    public class SignalRDashboardNotificationService(IHubContext<DriverDashboardHub> hub, ProtectedHubSessions sessions)
+        : IDashboardNotificationService
     {
-        private readonly IHubContext<DriverDashboardHub> _hubContext;
+        /// <inheritdoc/>
+        public Task SendDashboard(Guid driverId, DriverDashboardDTO dashboard) =>
+            sessions.SendAsync(hub, driverId.ToString(), "DashboardUpdated", dashboard);
 
-        public SignalRDashboardNotificationService(
-            IHubContext<DriverDashboardHub> hubContext)
-        {
-            _hubContext = hubContext;
-        }
-
-        public async Task SendDashboard(Guid driverId, DriverDashboardDTO dashboard)
-        {
-            await _hubContext.Clients
-                .Group(driverId.ToString())
-                .SendAsync("DashboardUpdated", dashboard);
-        }
+        /// <inheritdoc/>
+        public Task SendTripAlert(Guid driverId, Guid tripId, string stage, DateTimeOffset expiresAt) =>
+            sessions.SendAsync(hub, driverId.ToString(), "TripAlert", new { tripId, stage, expiresAt });
     }
 }

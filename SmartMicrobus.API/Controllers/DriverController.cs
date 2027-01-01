@@ -79,7 +79,7 @@ namespace SmartMicrobus.API.Controllers
             if (!Guid.TryParse(driverIdClaim, out Guid driverId))
                 return Unauthorized(ApiResponseFactory.Unauthorized());
 
-            var response = await tripService.EndTripAsync(driverId);
+            var response = await tripService.EndCurrentTripForDriverAsync(driverId);
             if (!response.Success)
             {
                 return ToActionResult(response);

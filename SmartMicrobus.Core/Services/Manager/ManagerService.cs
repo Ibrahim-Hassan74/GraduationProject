@@ -195,7 +195,8 @@ namespace SmartMicrobus.Core.Services.Manager
                 worksheet.Cell(row, 5).Value = trip.StartedAt.ToString("yyyy-MM-dd HH:mm");
                 worksheet.Cell(row, 6).Value = trip.EndedAt?.ToString("yyyy-MM-dd HH:mm") ?? "N/A";
                 worksheet.Cell(row, 7).Value = trip.DistanceKm;
-                worksheet.Cell(row, 8).Value = trip.TotalAmount;
+                if (trip.Status == TripStatus.Completed)
+                    worksheet.Cell(row, 8).Value = trip.TotalAmount;
                 worksheet.Cell(row, 9).Value = trip.Status.ToString();
                 row++;
             }
@@ -451,9 +452,12 @@ namespace SmartMicrobus.Core.Services.Manager
             staff.User.UserName = dto.PhoneNumber;
             staff.IsActive = dto.IsActive;
 
-            await userManager.UpdateAsync(staff.User);
-            await unitOfWork.StaffRepository.UpdateAsync(staff);
-            await unitOfWork.CompleteAsync();
+            var updateResult = await userManager.UpdateAsync(staff.User);
+            if (!updateResult.Succeeded)
+            {
+                var errors = string.Join(", ", updateResult.Errors.Select(e => e.Description));
+                return ApiResponseFactory.BadRequest($"Failed to update staff: {errors}");
+            }
 
             return ApiResponseFactory.Success("Staff updated successfully.");
         }
@@ -473,9 +477,12 @@ namespace SmartMicrobus.Core.Services.Manager
             staff.User.UserName = staff.User.PhoneNumber;
             staff.User.PhoneNumberConfirmed = false;
 
-            await userManager.UpdateAsync(staff.User);
-            await unitOfWork.StaffRepository.UpdateAsync(staff);
-            await unitOfWork.CompleteAsync();
+            var updateResult = await userManager.UpdateAsync(staff.User);
+            if (!updateResult.Succeeded)
+            {
+                var errors = string.Join(", ", updateResult.Errors.Select(e => e.Description));
+                return ApiResponseFactory.BadRequest($"Failed to delete staff: {errors}");
+            }
 
             return ApiResponseFactory.Success("Staff deleted successfully.");
         }

@@ -3,7 +3,6 @@ using SmartMicrobus.API.Hubs;
 using SmartMicrobus.Core.DTO.Route;
 using SmartMicrobus.Core.RepositoryContracts;
 using SmartMicrobus.Core.ServiceContracts.Route;
-using System.Collections.Concurrent;
 
 namespace SmartMicrobus.API.Realtime
 {
@@ -12,21 +11,18 @@ namespace SmartMicrobus.API.Realtime
     {
         private readonly IHubContext<RouteTrackingHub> _hub;
         private readonly ITripRepository _tripRepository;
-        private readonly IUnitOfWork _unitOfWork;
         private readonly IQueueItemRepository _queueRepository;
 
-        // Static so ETA state persists across scoped service instances.
-        // Key: routeId → { driverId → etaMinutes }
-        private static readonly ConcurrentDictionary<Guid, ConcurrentDictionary<Guid, int>> _routeDriverEtas = new();
+        // Route → trip → ETA. A late cleanup for one trip must never remove its successor.
+        private static readonly Dictionary<Guid, Dictionary<Guid, int>> RouteEtas = new();
 
         public SignalRRouteTrackingNotificationService(
             IHubContext<RouteTrackingHub> hub,
             IUnitOfWork unitOfWork)
         {
             _hub = hub;
-            _unitOfWork = unitOfWork;
-            _tripRepository = _unitOfWork.TripRepository;
-            _queueRepository = _unitOfWork.QueueItemRepository;
+            _tripRepository = unitOfWork.TripRepository;
+            _queueRepository = unitOfWork.QueueItemRepository;
         }
 
         /// <summary>
@@ -42,14 +38,10 @@ namespace SmartMicrobus.API.Realtime
                 await _queueRepository.GetMicrobusesAtStationCountAsync(routeId);
 
             int? nearestEta = null;
-
-            if (inQueue > 0)
+            lock (RouteEtas)
             {
-                nearestEta = 0;
-            }
-            else if (_routeDriverEtas.TryGetValue(routeId, out var driverEtas) && !driverEtas.IsEmpty)
-            {
-                nearestEta = driverEtas.Values.Min();
+                if (inQueue > 0) nearestEta = 0;
+                else if (RouteEtas.TryGetValue(routeId, out var etas)) nearestEta = etas.Values.Min();
             }
 
             var dto = new RouteLiveUpdateDTO
@@ -64,47 +56,26 @@ namespace SmartMicrobus.API.Realtime
                 .SendAsync("RouteUpdated", dto);
         }
 
-        /// <summary>
-        /// Called from LocationTrackingService on every GPS update.
-        /// Tracks the ETA per driver and broadcasts the minimum across all active drivers.
-        /// </summary>
-        public async Task UpdateDriverEtaAsync(Guid routeId, Guid driverId, int etaMinutes)
+        /// <inheritdoc/>
+        public Task UpdateTripEtaAsync(Guid routeId, Guid tripId, int etaMinutes)
         {
-            var driverEtas = _routeDriverEtas.GetOrAdd(routeId, _ => new ConcurrentDictionary<Guid, int>());
-            driverEtas[driverId] = etaMinutes;
-
-            var minEta = driverEtas.Values.Min();
-
-            var onTheWay =
-                await _tripRepository.GetMicrobusesOnTheWayCountAsync(routeId);
-
-            var inQueue =
-                await _queueRepository.GetMicrobusesAtStationCountAsync(routeId);
-
-            var dto = new RouteLiveUpdateDTO
+            lock (RouteEtas)
             {
-                NumberOfMicrobusesInQueue = inQueue,
-                NumberOfMicrobusesOnTheWay = onTheWay,
-                NearestArrivalMinutes = inQueue > 0 ? 0 : minEta
-            };
-
-            await _hub.Clients
-                .Group($"route-{routeId}")
-                .SendAsync("RouteUpdated", dto);
+                if (!RouteEtas.TryGetValue(routeId, out var etas))
+                    RouteEtas[routeId] = etas = new();
+                etas[tripId] = etaMinutes;
+            }
+            return NotifyRouteUpdated(routeId);
         }
 
-        /// <summary>
-        /// Removes a driver's ETA entry when their trip ends.
-        /// </summary>
-        public void RemoveDriverEta(Guid routeId, Guid driverId)
+        /// <inheritdoc/>
+        public void RemoveTripEta(Guid routeId, Guid tripId)
         {
-            if (_routeDriverEtas.TryGetValue(routeId, out var driverEtas))
+            lock (RouteEtas)
             {
-                driverEtas.TryRemove(driverId, out _);
-
-                // Clean up empty route entries
-                if (driverEtas.IsEmpty)
-                    _routeDriverEtas.TryRemove(routeId, out _);
+                if (!RouteEtas.TryGetValue(routeId, out var etas)) return;
+                etas.Remove(tripId);
+                if (etas.Count == 0) RouteEtas.Remove(routeId);
             }
         }
     }

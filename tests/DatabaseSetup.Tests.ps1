@@ -22,6 +22,42 @@ function Invoke-Sql($Query) {
     return ($result -join '').Trim()
 }
 
+function Test-TripReviewApi($AdminLogin, $LoginBody) {
+    $endpoint = "$url/api/v1/Manager/trips"
+    $denied = Invoke-WebRequest "$endpoint/overdue" -Headers @{ Authorization="Bearer $($AdminLogin.token)" } -SkipHttpErrorCheck
+    Assert-Check ($denied.StatusCode -eq 403) 'trip review requires manager role'
+    # Reuse the disposable bootstrap identity. Refresh its claims by signing in again.
+    $trip = [guid]::NewGuid()
+    $null = Invoke-Sql @"
+DECLARE @user uniqueidentifier=(SELECT TOP 1 UserId FROM AspNetUserRoles),
+ @origin uniqueidentifier=NEWID(), @destination uniqueidentifier=NEWID(),
+ @route uniqueidentifier=NEWID(), @bus uniqueidentifier=NEWID(), @now datetimeoffset=SYSUTCDATETIME();
+INSERT Stations (Id,CityAr,CityEn,NameAr,NameEn,Latitude,Longitude,IsActive)
+VALUES (@origin,'A','A','A','A',0,0,1),(@destination,'B','B','B','B',0,1,1);
+INSERT Managers (Id,StationId) VALUES (@user,@origin);
+INSERT AspNetUserRoles (UserId,RoleId) SELECT @user,Id FROM AspNetRoles WHERE Name='Manager';
+INSERT Drivers (Id,LicenseNumber) VALUES (@user,'Fixture');
+INSERT Routes (Id,FromStationId,ToStationId,DistanceKm,Price,FromAr,FromEn,ToAr,ToEn)
+VALUES (@route,@origin,@destination,15,12,'A','A','B','B');
+INSERT Microbuses (Id,DriverId,RouteId,Color,Model,PassengerCount,PlateNumber,IsActive)
+VALUES (@bus,@user,@route,'Blue','Fixture',12,'A001',1);
+INSERT Trips (Id,DriverId,MicrobusId,StationId,RouteId,StartedAt,ExpectedEndAt,ExpiresAt,PassengerCount,DistanceKm,TotalAmount,Status)
+VALUES ('$trip',@user,@bus,@origin,@route,DATEADD(minute,-40,@now),DATEADD(minute,-10,@now),DATEADD(minute,110,@now),12,15,144,1);
+"@
+    $manager = Invoke-RestMethod "$url/api/v1/Account/login" -Method Post -ContentType application/json -Body $LoginBody
+    $auth = @{ Authorization="Bearer $($manager.token)" }
+    $pending = Invoke-RestMethod "$endpoint/overdue" -Headers $auth
+    Assert-Check ($pending.data.Count -eq 1 -and $pending.data[0].tripId -eq $trip) 'manager can list overdue trips'
+    $post = @{ Method='Post'; Headers=$auth; ContentType='application/json' }
+    $extension = '{"reason":"Traffic","extensionMinutes":60}'
+    $extended = Invoke-RestMethod "$endpoint/$trip/extend" @post -Body $extension
+    Assert-Check $extended.success 'manager can extend an overdue trip'
+    $again = Invoke-WebRequest "$endpoint/$trip/extend" @post -Body $extension -SkipHttpErrorCheck
+    Assert-Check ($again.StatusCode -eq 409) 'manager cannot extend a trip twice'
+    $result = Invoke-RestMethod "$endpoint/$trip/confirm" @post -Body '{"reason":"Arrival verified"}'
+    Assert-Check ($result.success -and (Invoke-Sql "SELECT COUNT(*) FROM Trips WHERE Id='$trip' AND Status=2 AND ExtendedBy=ReviewedBy AND ExtensionMinutes=60 AND ReviewReason='Arrival verified' AND CompletionReason='ManagerConfirmed'") -eq '1') 'manager confirmation and extension retain audit details'
+}
+
 function Start-ApiProcess([hashtable]$Settings, [string[]]$Flags) {
     $start = [Diagnostics.ProcessStartInfo]::new('dotnet')
     $start.WorkingDirectory = $work.FullName
@@ -187,8 +223,11 @@ try {
             $body = @{PhoneNumber=$phone; Password=$password} | ConvertTo-Json
             $login = Invoke-RestMethod "$url/api/v1/Account/login" -Method Post -ContentType application/json -Body $body
             Assert-Check ($login.success -and $login.token) 'admin login'
+            if ($attempt -eq 2) { Test-TripReviewApi $login $body }
             Assert-Check ((Invoke-Sql "SELECT COUNT(*) FROM HangFire.[Set] WHERE [Key]='recurring-jobs' AND Value='ResetDailyQueueAsync'") -eq '1') 'one daily queue reset'
             Assert-Check ((Invoke-Sql "SELECT Value FROM HangFire.[Hash] WHERE [Key]='recurring-job:ResetDailyQueueAsync' AND Field='TimeZoneId'") -eq 'Africa/Cairo') 'Cairo timezone'
+            Assert-Check ((Invoke-Sql "SELECT COUNT(*) FROM HangFire.[Set] WHERE [Key]='recurring-jobs' AND Value='ReconcileTripSchedulesAsync'") -eq '1') 'one trip reconciliation job'
+            Assert-Check ((Invoke-Sql "SELECT Value FROM HangFire.[Hash] WHERE [Key]='recurring-job:ReconcileTripSchedulesAsync' AND Field='Cron'") -eq '*/5 * * * *') 'reconciliation every five minutes'
         } finally {
             if (!$run.Process.HasExited) { $run.Process.Kill($true); $run.Process.WaitForExit() }
             $run.Process.Dispose()

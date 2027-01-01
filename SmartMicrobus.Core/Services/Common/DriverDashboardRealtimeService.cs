@@ -16,6 +16,9 @@ namespace SmartMicrobus.Core.Services.Common
             _notificationService = notificationService;
         }
 
+        public Task SendTripAlert(Guid driverId, Guid tripId, string stage, DateTimeOffset expiresAt) =>
+            _notificationService.SendTripAlert(driverId, tripId, stage, expiresAt);
+
         public async Task PushDashboard(Guid driverId)
         {
             var response = await _driverService.GetDashboardAsync(driverId);
