@@ -638,23 +638,27 @@ See [`whatsapp-sender/README.md`](../whatsapp-sender/README.md), [`whatsapp-serv
 ## Docker Deployment
 
 ```yaml
-# docker-compose.yml — 3 services
+# docker-compose.yml — 4 services
 services:
   sqlserver: # SQL Server 2022 (internal-only, healthcheck via SQLCMDPASSWORD, volume sqlserver-data)
   provision: # One-shot initializer (--provision-database) after sqlserver is healthy
+  migrate:   # One-shot EF Core migration and seed (--migrate-and-seed) after provision succeeds
   api:       # ASP.NET Core 10 (non-root user app) → 127.0.0.1:${API_PORT:-5000}:8080
 ```
 
 ```mermaid
 graph LR
     PROV["provision (--provision-database)"] -->|sa + wasla_migrator| SQL["sqlserver (internal :1433)"]
+    MIG["migrate (--migrate-and-seed)"] -->|wasla_migrator db_owner| SQL
     API["api (127.0.0.1:5000)"] -->|wasla_app DML only| SQL
-    API -.->|depends on completion| PROV
+    MIG -.->|depends on completion| PROV
+    API -.->|depends on completion| MIG
     SQL ---|healthcheck| SQL
 ```
 
 - **Least-privilege database roles:** `MSSQL_SA_PASSWORD` is passed only to `sqlserver` and the one-shot `provision` service. `provision` creates `SmartMicrobusDb` (if absent), creates `wasla_migrator` (`db_owner` on `SmartMicrobusDb` only) and `wasla_app` (DML-only `SELECT`/`INSERT`/`UPDATE`/`DELETE` on `dbo` and `HangFire`), initializes Hangfire tables once via `wasla_migrator`, and verifies dedicated login credentials on reruns without resetting passwords or dropping data.
-- **Runtime hardening:** `api` runs as non-root `USER app`, receives only `WASLA_APP_PASSWORD` (never `sa` or `wasla_migrator`), builds `DefaultConnection` safely via `SqlConnectionStringBuilder`, sets `Hangfire__PrepareSchemaIfNecessary=false`, binds only to `127.0.0.1`, and persists uploads and Data Protection keys in named volumes (`api-images` and `api-dataprotection-keys`).
+- The `migrate` service uses `wasla_migrator` and an exclusive SQL session lock. After checking migration history and applying pending migrations it seeds Identity and report reasons in a separate transaction. Only this service receives bootstrap credentials.
+- The API runs as non-root `app` with the restricted `wasla_app` login. It binds to loopback and persists uploads and Data Protection keys in separate volumes.
 
 ---
 
@@ -673,30 +677,43 @@ cd GraduationProject
 cp .env.example .env
 ```
 
-Edit `.env` and populate all required secrets (`MSSQL_SA_PASSWORD`, `WASLA_APP_PASSWORD`, `WASLA_MIGRATOR_PASSWORD`, `JWT_KEY`, `QR_TOKEN_AES_KEY`, and `CUSTOM_WHATSAPP_TOKEN`). `.env` is ignored by Git and excluded from Docker build contexts. Check AutoMapper 16 licensing requirements before deploying and set `AUTOMAPPER_LICENSE_KEY` if your deployment requires a license key.
+Set distinct strong passwords for all three SQL logins, along with the JWT key, QR key and WhatsApp token described in `.env.example`.
+
+For the first admin, verify phone ownership before supplying `WASLA_BOOTSTRAP_PHONE` (201 followed by nine digits), `WASLA_BOOTSTRAP_NAME` and `WASLA_BOOTSTRAP_PASSWORD`. Setup marks that phone as confirmed without sending an OTP.
+
+Supply `WASLA_REPORT_REASONS_JSON` as a single-quoted JSON array of objects with a stable positive integer `Id` and unique `NameAr` and `NameEn` labels of 1–200 characters. Use approved entries for every deployment. Setup adds missing reasons and rejects conflicting IDs or labels. It preserves historical report links.
+
+`.env` is ignored by Git and excluded from Docker build contexts. Check AutoMapper 16 licensing requirements before deploying and set `AUTOMAPPER_LICENSE_KEY` if your deployment requires a license key.
 
 > **Existing SQL Server volumes:** If you reuse an existing `sqlserver-data` volume, you must keep the original `MSSQL_SA_PASSWORD` (as well as the original `WASLA_APP_PASSWORD` and `WASLA_MIGRATOR_PASSWORD`). The `provision` service never resets existing login passwords or drops data, and fails fast if supplied credentials do not match the existing volume.
 
-### 2. Start Provisioner & Runtime
+### 2. First Setup & Start Stack
 
-Build and start the full stack (waits for `sqlserver` health, runs `provision` to completion, then starts `api`):
+Build and start the full stack in order (healthy `sqlserver` → `provision` → `migrate` → `api`):
 
 ```bash
 docker compose up -d --build
 ```
 
-You can also run the one-shot provisioner explicitly before starting the runtime API:
+You can also run each one-shot setup step explicitly before starting the runtime API:
 
 ```bash
 docker compose run --rm provision
+docker compose run --rm migrate
 docker compose up -d api
 ```
 
-### 3. Application database migrations
+### 3. Database setup and recovery
 
-Provisioning creates the database and Hangfire tables. A fresh database still needs the application EF Core migrations and initial data before business endpoints can be used. Run migrations in a separate process on the Compose network using the dedicated `wasla_migrator` login and the `sqlserver` hostname. Supply credentials through the deployment environment. Keep migration credentials out of the API service.
+After the first successful setup, clear the three `WASLA_BOOTSTRAP_*` values, keep the catalog and recreate the setup container with `docker compose up -d`. Reruns preserve existing passwords, lockouts and memberships. Setup refuses to promote another account.
 
-For standalone local runs outside Docker Compose, configure `ConnectionStrings__DefaultConnection` directly (or via `appsettings*.json` / User Secrets); standalone mode leaves Hangfire `PrepareSchemaIfNecessary=true` by default.
+Use `docker compose ps -a` and `docker compose logs provision migrate api` to inspect failures. A failed seed rolls back its transaction. Completed schema migrations remain applied. Correct the inputs and rerun `docker compose up -d`. Compose blocks dependent startup on failure. Stop existing writers and workers before an upgrade.
+
+Fresh databases and recognized migration histories at or beyond `20260621120645_FixRelationBetweenManagerAndStation` are supported. For earlier, incomplete or unknown histories, stop and review station mappings on a restored backup. Never edit EF history just to pass the check.
+
+Outside Compose, the two setup commands target `SmartMicrobusDb` on `WASLA_DB_SERVER` (default `sqlserver`). Run the API DLL with `--provision-database` using the three SQL passwords. Then run it with `--migrate-and-seed` using the migrator password, catalog and first-run admin inputs. Set `ConnectionStrings__DefaultConnection` separately for the runtime login.
+
+Before starting HTTP and jobs, the API checks the Hangfire schema, exact EF history, application tables, all six roles, a confirmed admin with a password and a valid report reason. The daily reset remains scheduled at midnight in `Africa/Cairo`. The offline `--validate-config` command only checks configuration.
 
 ### 4. Open Swagger
 
@@ -722,7 +739,7 @@ All configuration JSON files are optional and load in the following precedence o
 6. Environment variables (use `__` for nested keys, e.g. `ConnectionStrings__DefaultConnection`, `Jwt__Key`, `Jwt__Audiences__0`, `QrToken__AesKey`, `Osrm__BaseUrl`, `CustomWhatsApp__ApiUrl`, `CustomWhatsApp__Token`)
 7. Command-line arguments (highest precedence)
 
-Startup validates required keys before registering database or Hangfire services and reports invalid field names only (never values or secrets). To validate configuration and exit immediately without starting the server or connecting to the database:
+Startup validates required keys before registering database or Hangfire services and reports invalid field names only (never values or secrets). CLI maintenance modes (`--provision-database`, `--migrate-and-seed`, and `--validate-config`) are mutually exclusive. To validate configuration and exit immediately without starting the server or connecting to the database:
 
 ```bash
 dotnet run --project SmartMicrobus.API -- --validate-config
@@ -740,7 +757,11 @@ After a Release build, run `pwsh -File tests/StartupConfiguration.Tests.ps1` wit
 | :-------------------------------------- | :---------------------------------------------------- | :--------------------------------------------------------------------------------- |
 | `MSSQL_SA_PASSWORD`                     | *(required, no default)*                              | SQL Server `sa` password (passed only to `sqlserver` and `provision`)              |
 | `WASLA_APP_PASSWORD`                    | *(required, no default)*                              | Runtime `wasla_app` password (passed to `provision` and `api`; DML-only)           |
-| `WASLA_MIGRATOR_PASSWORD`               | *(required, no default)*                              | Migrator `wasla_migrator` password (passed only to `provision`; `db_owner` on DB)  |
+| `WASLA_MIGRATOR_PASSWORD`               | *(required, no default)*                              | Migrator `wasla_migrator` password (passed to `provision` and `migrate`; `db_owner` on DB) |
+| `WASLA_BOOTSTRAP_PHONE`                 | *(required on first setup; removable on rerun)*       | Approved normalized Egyptian admin mobile (`201` + 9 digits; passed only to `migrate`) |
+| `WASLA_BOOTSTRAP_NAME`                  | *(required on first setup; removable on rerun)*       | Initial admin display name (1-200 chars; passed only to `migrate`)                 |
+| `WASLA_BOOTSTRAP_PASSWORD`              | *(required on first setup; removable on rerun)*       | Initial admin password (min 8 chars, upper/lower/digit; passed only to `migrate`)  |
+| `WASLA_REPORT_REASONS_JSON`             | *(required, no default)*                              | Approved JSON array `[{"Id":1,"NameAr":"...","NameEn":"..."}]` (passed only to `migrate`) |
 | `JWT_KEY`                               | *(required, no default)*                              | JWT signing key (at least 32 UTF-8 bytes, distinct from `QR_TOKEN_AES_KEY`)        |
 | `QR_TOKEN_AES_KEY`                      | *(required, no default)*                              | Base64-encoded 16, 24, or 32-byte AES key (distinct from `JWT_KEY`)                |
 | `CUSTOM_WHATSAPP_TOKEN`                 | *(required, no default)*                              | WhatsApp gateway header token                                                      |

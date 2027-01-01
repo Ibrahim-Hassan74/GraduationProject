@@ -18,6 +18,16 @@ if (DatabaseProvisioner.HasProvisionFlag(args))
     return await DatabaseProvisioner.RunFromEnvironmentAsync();
 }
 
+if (DatabaseSetup.HasMigrateAndSeedFlag(args))
+{
+    if (args.Length != 1)
+    {
+        Console.Error.WriteLine("Run --migrate-and-seed separately from other commands.");
+        return 1;
+    }
+    return await DatabaseSetup.RunFromEnvironmentAsync();
+}
+
 var validateConfigOnly = StartupConfiguration.ExtractValidateConfigFlag(args, out var builderArgs);
 
 WebApplicationBuilder builder;
@@ -52,6 +62,12 @@ builder.Services.ConfigureInfrastructure();
 builder.Services.ConfigureCore(builder.Configuration);
 
 var app = builder.Build();
+
+if (!await DatabaseReadinessChecker.VerifyReadyAsync(app.Services, app.Configuration, app.Lifetime.ApplicationStopping))
+{
+    await app.DisposeAsync();
+    return 1;
+}
 
 var localizationOptions = app.Services
     .GetRequiredService<IOptions<RequestLocalizationOptions>>().Value;
