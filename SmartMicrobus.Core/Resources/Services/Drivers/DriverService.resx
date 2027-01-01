@@ -159,4 +159,7 @@
   <data name="Driver_Fetch_Success" xml:space="preserve">
     <value>Driver information retrieved successfully.</value>
   </data>
+  <data name="QueueSkipped" xml:space="preserve">
+    <value>Driver removed from the queue.</value>
+  </data>
 </root>

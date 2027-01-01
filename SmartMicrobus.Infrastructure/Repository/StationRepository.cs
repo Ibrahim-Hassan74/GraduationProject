@@ -43,7 +43,10 @@ namespace SmartMicrobus.Infrastructure.Repository
             var dto = new StationDashboardDTO();
 
             dto.AvailableMicrobuses = await _context.QueueItems
-                .Where(qi => qi.Queue.StationId == stationId && qi.Status == QueueStatus.Waiting)
+                .Where(qi =>
+                    qi.Queue.StationId == stationId &&
+                    qi.LeftAt == null &&
+                    (qi.Status == QueueStatus.Waiting || qi.Status == QueueStatus.YourTurn))
                 .CountAsync();
 
             dto.IncomingMicrobuses = await _context.Trips
@@ -80,7 +83,10 @@ namespace SmartMicrobus.Infrastructure.Repository
                 .ToList();
 
             dto.LiveRouteQueues = await _context.QueueItems
-                .Where(qi => qi.Queue.StationId == stationId && qi.Status == QueueStatus.Waiting)
+                .Where(qi =>
+                    qi.Queue.StationId == stationId &&
+                    qi.LeftAt == null &&
+                    (qi.Status == QueueStatus.Waiting || qi.Status == QueueStatus.YourTurn))
                 .GroupBy(qi => qi.Queue.Route.ToAr)
                 .Select(g => new LiveRouteQueueDTO
                 {

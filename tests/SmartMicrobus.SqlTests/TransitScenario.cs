@@ -1,0 +1,170 @@
+using Hangfire;
+using Hangfire.Common;
+using Hangfire.States;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using SmartMicrobus.Core;
+using SmartMicrobus.Core.Domain.Entities;
+using SmartMicrobus.Core.Domain.IdentityEntities;
+using SmartMicrobus.Core.DTO.Common;
+using SmartMicrobus.Core.DTO.Driver;
+using SmartMicrobus.Core.DTO.Queue;
+using SmartMicrobus.Core.DTO.Route;
+using SmartMicrobus.Core.ServiceContracts.Common;
+using SmartMicrobus.Core.ServiceContracts.Notification;
+using SmartMicrobus.Core.ServiceContracts.Route;
+using SmartMicrobus.Core.ServiceContracts.Staff;
+using SmartMicrobus.Infrastructure;
+using SmartMicrobus.Infrastructure.Data;
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using Xunit;
+
+namespace SmartMicrobus.SqlTests;
+
+internal sealed class TransitScenario : IAsyncDisposable
+{
+    private readonly ServiceProvider _services;
+    public Guid Origin { get; } = Guid.NewGuid();
+    public Guid Destination { get; } = Guid.NewGuid();
+    public Recorder Events { get; } = new();
+
+    public TransitScenario(SqlServerFixture server)
+    {
+        var sql = server.NewDatabase();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["QrToken:AesKey"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
+            ["Osrm:BaseUrl"] = "https://example.invalid/"
+        }).Build();
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(config);
+        services.AddLogging();
+        services.AddLocalization();
+        services.AddMemoryCache();
+        services.AddDbContext<ApplicationDbContext>(o => o.UseSqlServer(sql, s => s.UseNetTopologySuite()));
+        services.ConfigureCore(config);
+        services.ConfigureInfrastructure();
+        services.AddSingleton<IQueueNotificationService>(Events);
+        services.AddSingleton<IRouteTrackingNotificationService>(Events);
+        services.AddSingleton<IDashboardNotificationService>(Events);
+        services.AddSingleton<IBackgroundJobClient>(Events);
+        _services = services.BuildServiceProvider(validateScopes: true);
+    }
+
+    public ValueTask DisposeAsync() => _services.DisposeAsync();
+
+    public async Task<T> Run<TService, T>(Func<TService, Task<T>> action) where TService : notnull
+    {
+        await using var scope = _services.CreateAsyncScope();
+        return await action(scope.ServiceProvider.GetRequiredService<TService>());
+    }
+
+    public Task<T> Read<T>(Func<ApplicationDbContext, Task<T>> query) => Run(query);
+
+    public async Task InitializeAsync(string? target = null)
+    {
+        await Read(async db =>
+        {
+            if (target is null) await db.Database.MigrateAsync();
+            else await db.Database.MigrateAsync(target);
+            db.Stations.AddRange(StationAt(Origin, "A"), StationAt(Destination, "B"));
+            return await db.SaveChangesAsync();
+        });
+    }
+
+    public static Station StationAt(Guid id, string name) => new()
+    {
+        Id = id, NameAr = name, NameEn = name, CityAr = name, CityEn = name
+    };
+
+    public Task<ApiResponse> AddRoute(Guid from, Guid to, decimal price = 12) =>
+        Run<IRoutesService, ApiResponse>(routes => routes.AddRouteAsync(from,
+            new RouteAddRequest { ToStationId = to, Price = price, DistanceKm = 15 }));
+
+    public async Task<Microbus[]> PrepareAsync(int count, bool reverse = true)
+    {
+        await InitializeAsync();
+        Assert.True((await AddRoute(Origin, Destination)).Success);
+        if (reverse) Assert.True((await AddRoute(Destination, Origin, 17)).Success);
+        return await Read(async db =>
+        {
+            var route = await db.Routes.SingleAsync(r => r.FromStationId == Origin);
+            var buses = Enumerable.Range(1, count).Select(i =>
+            {
+                var id = Guid.NewGuid();
+                return new Microbus
+                {
+                    Id = Guid.NewGuid(), PlateNumber = $"B{i}", RouteId = route.Id, PassengerCount = 12,
+                    Color = "Blue", Model = "Test bus",
+                    DriverId = id, Driver = new Driver
+                    {
+                        Id = id, LicenseNumber = $"L{i}",
+                        ApplicationUser = new ApplicationUser { Id = id, DisplayName = $"Driver {i}" }
+                    }
+                };
+            }).ToArray();
+            db.Microbuses.AddRange(buses);
+            await db.SaveChangesAsync();
+            return buses;
+        });
+    }
+
+    public string Token(Microbus bus, Guid? driver = null)
+    {
+        using var scope = _services.CreateScope();
+        return scope.ServiceProvider.GetRequiredService<IQrTokenService>().GenerateToken(new MicrobusQrPayload
+        {
+            MicrobusId = bus.Id, DriverId = driver ?? bus.DriverId!.Value, RouteId = bus.RouteId,
+            PlateNumber = bus.PlateNumber, DriverName = "Fixture", ExpiresAt = DateTime.UtcNow.AddHours(1)
+        });
+    }
+
+    public Task<ApiResponse> Enter(Microbus bus, Guid? station = null, Guid? driver = null) =>
+        Run<IStaffService, ApiResponse>(s => s.CheckInAtGateAsync(Token(bus, driver), station ?? Origin));
+
+    public Task<ApiResponse> Depart(Microbus bus) =>
+        Run<IStaffService, ApiResponse>(s => s.CheckOutAtGateAsync(Token(bus)));
+
+    public static async Task<T[]> Race<T>(params Func<Task<T>>[] actions)
+    {
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tasks = actions.Select(async action => { await start.Task; return await action(); }).ToArray();
+        start.SetResult();
+        return await Task.WhenAll(tasks);
+    }
+}
+
+internal sealed class Recorder : IQueueNotificationService, IRouteTrackingNotificationService,
+    IDashboardNotificationService, IBackgroundJobClient
+{
+    public ConcurrentQueue<QueueItemResponse> Added { get; } = new();
+    public ConcurrentQueue<Guid> Removed { get; } = new();
+    public ConcurrentQueue<Job> Scheduled { get; } = new();
+
+    public Task NotifyDriverAdded(Guid queueId, QueueItemResponse driver)
+    {
+        Added.Enqueue(driver);
+        return Task.CompletedTask;
+    }
+
+    public Task NotifyDriverRemoved(Guid queueId, Guid driverId)
+    {
+        Removed.Enqueue(driverId);
+        return Task.CompletedTask;
+    }
+
+    public Task SendDashboard(Guid driverId, DriverDashboardDTO dashboard) => Task.CompletedTask;
+    public Task NotifyRouteUpdated(Guid routeId) => Task.CompletedTask;
+    public Task UpdateDriverEtaAsync(Guid routeId, Guid driverId, int etaMinutes) => Task.CompletedTask;
+    public void RemoveDriverEta(Guid routeId, Guid driverId) { }
+
+    public string Create(Job job, IState state)
+    {
+        Scheduled.Enqueue(job);
+        return Guid.NewGuid().ToString("N");
+    }
+
+    public bool ChangeState(string jobId, IState state, string expectedState) => throw new NotSupportedException();
+}

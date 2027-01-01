@@ -8,6 +8,8 @@
         public Guid RouteId { get; set; }
         public Route Route { get; set; } = null!;
 
+        public long NextSequence { get; set; } = 1;
+
         public ICollection<QueueItem> Items { get; set; } = new List<QueueItem>();
     }
 }

@@ -579,7 +579,7 @@ sequenceDiagram
 
 | Job                    | Schedule                     | Description                                                  |
 | :--------------------- | :--------------------------- | :----------------------------------------------------------- |
-| **Daily Queue Reset**  | Midnight (Cairo time, UTC+2) | Resets all driver queues using `ExecuteInTransactionAsync()` |
+| **Daily Queue Reset**  | Midnight in `Africa/Cairo` | Resets counters only for empty queues. Waiting drivers keep their order and join times. |
 | **Trip Auto-Complete** | Delayed (per trip)           | Marks trip as Completed after estimated travel time          |
 
 ---
@@ -714,6 +714,8 @@ Fresh databases and recognized migration histories at or beyond `20260621120645_
 Outside Compose, the two setup commands target `SmartMicrobusDb` on `WASLA_DB_SERVER` (default `sqlserver`). Run the API DLL with `--provision-database` using the three SQL passwords. Then run it with `--migrate-and-seed` using the migrator password, catalog and first-run admin inputs. Set `ConnectionStrings__DefaultConnection` separately for the runtime login.
 
 Before starting HTTP and jobs, the API checks the Hangfire schema, exact EF history, application tables, all six roles, a confirmed admin with a password and a valid report reason. The daily reset remains scheduled at midnight in `Africa/Cairo`. The offline `--validate-config` command only checks configuration.
+
+Each directed route has an origin queue. Create the return direction separately with its own fare and distance. The migration adds missing origin queues and preserves their existing order. It rejects misplaced queues, inconsistent membership, duplicate active drivers or vehicles and tied positions. Resolve these from verified records before retrying. Deleting an unused route removes its empty queue. Queue history, assigned vehicles and trips block deletion.
 
 ### 4. Open Swagger
 

@@ -9,6 +9,14 @@ namespace SmartMicrobus.Infrastructure.Repository
 {
     public class DriverRepository(ApplicationDbContext context) : GenericRepository<Driver>(context) ,IDriverRepository
     {
+        public async Task<Driver?> LockByIdAsync(Guid driverId)
+        {
+            return await context.Drivers
+                .FromSqlInterpolated($"SELECT * FROM [Drivers] WITH (UPDLOCK, HOLDLOCK) WHERE [Id] = {driverId}")
+                .Include(d => d.ApplicationUser)
+                .FirstOrDefaultAsync();
+        }
+
         public Task<Driver?> GetDriverByLicense(string licenseNumber)
         {
             var driver = context.Drivers

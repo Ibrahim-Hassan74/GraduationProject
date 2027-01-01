@@ -8,6 +8,7 @@ using SmartMicrobus.Core.Helper;
 using SmartMicrobus.Core.RepositoryContracts;
 using SmartMicrobus.Core.ServiceContracts.Route;
 using System.Globalization;
+using QueueEntity = SmartMicrobus.Core.Domain.Entities.Queue;
 using RouteEntity = SmartMicrobus.Core.Domain.Entities.Route;
 
 namespace SmartMicrobus.Core.Services.Route
@@ -49,29 +50,67 @@ namespace SmartMicrobus.Core.Services.Route
                 return ApiResponseFactory.Failure("Route data is required.", 404);
             }
 
-            var FromStation = await _unitOfWork.StationRepository.GetByIdAsync(stationId);
-            if (FromStation is null)
+            if (stationId == Guid.Empty || routeAddRequest.ToStationId == Guid.Empty)
+            {
+                return ApiResponseFactory.BadRequest(_localizer["EndpointsRequired"]);
+            }
+
+            if (stationId == routeAddRequest.ToStationId)
+            {
+                return ApiResponseFactory.BadRequest(_localizer["SameEndpoint"]);
+            }
+
+            var fromStation = await _unitOfWork.StationRepository.GetByIdAsync(stationId);
+            if (fromStation is null)
                 return ApiResponseFactory.Failure("Station not found.", 404);
 
-            var ToStation = await _unitOfWork.StationRepository.GetByIdAsync(routeAddRequest.ToStationId);
-            if (ToStation is null)
+            var toStation = await _unitOfWork.StationRepository.GetByIdAsync(routeAddRequest.ToStationId);
+            if (toStation is null)
                 return ApiResponseFactory.Failure("Destination not supported", 404);
 
+            ApiResponse? failureResponse = null;
 
-            var routeEntity = _mapper.Map<RouteEntity>(routeAddRequest);
-            routeEntity.FromStationId = FromStation.Id;
-            routeEntity.ToStationId = ToStation.Id;
+            try
+            {
+                await _unitOfWork.ExecuteInTransactionAsync(async () =>
+                {
+                    _unitOfWork.ClearTracker();
 
-            routeEntity.FromAr = FromStation.NameAr;
-            routeEntity.FromEn = FromStation.NameEn;
+                    var existingRoute = await _routeRepository.GetByStationsAsync(fromStation.Id, toStation.Id);
+                    if (existingRoute is not null)
+                    {
+                        failureResponse = ApiResponseFactory.Conflict(_localizer["RouteAlreadyExists"]);
+                        return;
+                    }
 
-            routeEntity.ToAr = ToStation.NameAr;
-            routeEntity.ToEn = ToStation.NameEn;
+                    var routeEntity = _mapper.Map<RouteEntity>(routeAddRequest);
+                    routeEntity.Id = Guid.NewGuid();
+                    routeEntity.FromStationId = fromStation.Id;
+                    routeEntity.ToStationId = toStation.Id;
+                    routeEntity.FromAr = fromStation.NameAr;
+                    routeEntity.FromEn = fromStation.NameEn;
+                    routeEntity.ToAr = toStation.NameAr;
+                    routeEntity.ToEn = toStation.NameEn;
 
+                    var queueEntity = new QueueEntity
+                    {
+                        Id = Guid.NewGuid(),
+                        StationId = fromStation.Id,
+                        RouteId = routeEntity.Id,
+                        NextSequence = 1
+                    };
 
+                    await _routeRepository.AddAsync(routeEntity);
+                    await _unitOfWork.QueueRepository.AddAsync(queueEntity);
+                });
+            }
+            catch (Exception ex) when (_unitOfWork.IsUniqueConstraintViolation(ex))
+            {
+                return ApiResponseFactory.Conflict(_localizer["RouteAlreadyExists"]);
+            }
 
-            await _routeRepository.AddAsync(routeEntity);
-            await _unitOfWork.CompleteAsync();
+            if (failureResponse is not null)
+                return failureResponse;
 
             return ApiResponseFactory.Success("Route added successfully.");
         }
@@ -156,6 +195,10 @@ namespace SmartMicrobus.Core.Services.Route
                 return ApiResponseFactory.Success(_localizer["NoMicrobusesAtStation"], new List<MicrobusAtStationResponse>());
 
             var responses = _mapper.Map<List<MicrobusAtStationResponse>>(queues);
+            for (int i = 0; i < responses.Count; i++)
+            {
+                responses[i].Position = i + 1;
+            }
 
             return ApiResponseFactory.Success(_localizer["MicrobusesAtStationRetrieved"], responses);
         }
@@ -208,8 +251,47 @@ namespace SmartMicrobus.Core.Services.Route
                 return ApiResponseFactory.Failure("RouteId is required.", 404);
             }
 
-            await _routeRepository.DeleteAsync(routeId);
-            await _unitOfWork.CompleteAsync();
+            ApiResponse? failureResponse = null;
+
+            try
+            {
+                await _unitOfWork.ExecuteInTransactionAsync(async () =>
+                {
+                    _unitOfWork.ClearTracker();
+
+                    var route = await _routeRepository.LockByIdAsync(routeId);
+                    if (route is null)
+                    {
+                        failureResponse = ApiResponseFactory.NotFound("Route not found.");
+                        return;
+                    }
+
+                    var queues = await _unitOfWork.QueueRepository.LockByRouteIdAsync(routeId);
+
+                    if (await _queueItemRepository.ExistsAnyByRouteIdAsync(routeId) ||
+                        await _tripRepository.ExistsByRouteIdAsync(routeId) ||
+                        await _unitOfWork.MicrobusRepository.ExistsByRouteIdAsync(routeId))
+                    {
+                        failureResponse = ApiResponseFactory.Conflict(
+                            _localizer["RouteInUse"]);
+                        return;
+                    }
+
+                    if (queues.Count > 0)
+                    {
+                        _unitOfWork.QueueRepository.RemoveRange(queues);
+                    }
+
+                    _routeRepository.Remove(route);
+                });
+            }
+            catch (Exception ex) when (_unitOfWork.IsForeignKeyViolation(ex))
+            {
+                return ApiResponseFactory.Conflict(_localizer["RouteInUse"]);
+            }
+
+            if (failureResponse is not null)
+                return failureResponse;
 
             return ApiResponseFactory.Success("Route deleted successfully.");
         }

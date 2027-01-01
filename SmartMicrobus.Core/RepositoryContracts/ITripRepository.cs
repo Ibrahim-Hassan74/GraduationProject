@@ -6,6 +6,7 @@ namespace SmartMicrobus.Core.RepositoryContracts
 {
     public interface ITripRepository : IGenericRepository<Trip>
     {
+        Task<bool> ExistsByRouteIdAsync(Guid routeId);
         Task<Trip?> GetActiveTripAsync(Guid driverId);
         Task<TripHistoryResponse> GetDriverTripsAsync(Guid driverId, DriverHistoryRequest request);
         Task<List<Trip>> GetMicrobusesOnTheWayAsync(Guid routeId);

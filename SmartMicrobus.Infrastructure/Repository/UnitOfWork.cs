@@ -1,5 +1,5 @@
 ﻿
-using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Data.SqlClient;
 using SmartMicrobus.Core.RepositoryContracts;
 using SmartMicrobus.Infrastructure.Data;
 
@@ -49,6 +49,21 @@ namespace SmartMicrobus.Infrastructure.Repository
             return await _context.SaveChangesAsync();
         }
 
+        public void ClearTracker()
+        {
+            _context.ChangeTracker.Clear();
+        }
+
+        public bool IsUniqueConstraintViolation(Exception exception)
+        {
+            return HasSqlError(exception, 2601, 2627);
+        }
+
+        public bool IsForeignKeyViolation(Exception exception)
+        {
+            return HasSqlError(exception, 547);
+        }
+
         public async Task ExecuteInTransactionAsync(Func<Task> action)
         {
             await using var tran = await _context.Database.BeginTransactionAsync();
@@ -61,8 +76,29 @@ namespace SmartMicrobus.Infrastructure.Repository
             catch
             {
                 await tran.RollbackAsync();
+                _context.ChangeTracker.Clear();
                 throw;
             }
+        }
+
+        private static bool HasSqlError(Exception exception, params int[] errorNumbers)
+        {
+            for (var current = exception; current != null; current = current.InnerException)
+            {
+                if (current is SqlException sqlEx)
+                {
+                    foreach (SqlError error in sqlEx.Errors)
+                    {
+                        if (errorNumbers.Contains(error.Number))
+                            return true;
+                    }
+
+                    if (errorNumbers.Contains(sqlEx.Number))
+                        return true;
+                }
+            }
+
+            return false;
         }
     }
 }

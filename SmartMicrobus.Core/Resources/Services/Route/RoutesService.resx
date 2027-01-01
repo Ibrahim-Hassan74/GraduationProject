@@ -142,4 +142,16 @@
     <value>Route summary retrieved successfully.</value>
   </data>
 
+  <data name="EndpointsRequired" xml:space="preserve">
+    <value>Origin and destination stations are required.</value>
+  </data>
+  <data name="SameEndpoint" xml:space="preserve">
+    <value>Origin and destination stations cannot be the same.</value>
+  </data>
+  <data name="RouteAlreadyExists" xml:space="preserve">
+    <value>Route already exists.</value>
+  </data>
+  <data name="RouteInUse" xml:space="preserve">
+    <value>Route cannot be deleted because it has dependent records.</value>
+  </data>
 </root>

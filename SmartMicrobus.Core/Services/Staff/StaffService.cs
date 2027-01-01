@@ -59,203 +59,268 @@ namespace SmartMicrobus.Core.Services.Staff
 
         public async Task<ApiResponse> CheckInAtGateAsync(string qrCode, Guid stationId)
         {
-            // 0. Decode QR
             var payload = _qrTokenService.DecryptToken(qrCode);
 
             if (payload == null)
                 return ApiResponseFactory.BadRequest(_localizer["Queue_Invalid_QR"]);
 
-            // 1. Check if already in queue
-            var existing = await _queueItemRepository.GetActiveByDriverIdAsync(payload.DriverId);
+            ApiResponse? failureResponse = null;
+            Guid committedQueueId = Guid.Empty;
+            Guid committedRouteId = Guid.Empty;
+            Guid committedFromStationId = Guid.Empty;
+            Guid committedToStationId = Guid.Empty;
+            Guid? endedTripRouteId = null;
+            QueueItemResponse? queueResponse = null;
 
-            if (existing != null)
-                return ApiResponseFactory.BadRequest(_localizer["Queue_Already_In_Queue"]);
-
-            // 2. Get base route from QR to identify the two stations on this line
-            var baseRoute = await _routeRepository.GetByIdAsync(payload.RouteId);
-
-            if (baseRoute == null)
-                return ApiResponseFactory.BadRequest(_localizer["InvalidRoute"]);
-
-            // 3. Source = current station, Destination = the other station on the line
-            Guid destinationStationId;
-
-            if (baseRoute.FromStationId == stationId)
-                destinationStationId = baseRoute.ToStationId;
-            else if (baseRoute.ToStationId == stationId)
-                destinationStationId = baseRoute.FromStationId;
-            else
-                return ApiResponseFactory.BadRequest(_localizer["MicrobusInvalidStartStation"]);
-
-            // 4. Find the exact route: FROM this station TO destination
-            var route = await _routeRepository.GetByStationsAsync(stationId, destinationStationId);
-
-            if (route == null)
-                return ApiResponseFactory.BadRequest(_localizer["InvalidRoute"]);
-
-            // 5. Get Queue at this station for this route
-            var queue = await _queueRepository.GetByStationAndRouteAsync(stationId, route.Id);
-
-            if (queue == null)
-                return ApiResponseFactory.BadRequest(_localizer["Queue_Not_Found"]);
-
-            // 5. Get position
-            var position = await _queueItemRepository.GetNextPositionAsync(queue.Id);
-
-            #region 6. End active trip if exists
-            var activeTrip = await _tripRepository.GetActiveTripAsync(payload.DriverId);
-
-            if (activeTrip != null)
+            try
             {
-                activeTrip.Status = TripStatus.Completed;
-                activeTrip.EndedAt = DateTimeOffset.UtcNow;
+                await _unitOfWork.ExecuteInTransactionAsync(async () =>
+                {
+                    _unitOfWork.ClearTracker();
 
-                await _tripRepository.UpdateAsync(activeTrip);
+                    var driver = await _unitOfWork.DriverRepository.LockByIdAsync(payload.DriverId);
+                    if (driver == null)
+                    {
+                        failureResponse = ApiResponseFactory.BadRequest(_localizer["Queue_Invalid_QR"]);
+                        return;
+                    }
 
-                // Clean up driver's ETA from the route they just finished
-                _routeTrackingNotificationService.RemoveDriverEta(activeTrip.RouteId, payload.DriverId);
+                    var microbus = await _microbusRepository.LockByIdAsync(payload.MicrobusId);
+                    if (microbus == null)
+                    {
+                        failureResponse = ApiResponseFactory.NotFound(_localizer["Queue_Microbus_Not_Found"]);
+                        return;
+                    }
+
+                    var baseRoute = await _routeRepository.GetByIdAsync(payload.RouteId);
+                    if (baseRoute == null)
+                    {
+                        failureResponse = ApiResponseFactory.BadRequest(_localizer["InvalidRoute"]);
+                        return;
+                    }
+
+                    Guid destinationStationId;
+                    if (baseRoute.FromStationId == stationId)
+                        destinationStationId = baseRoute.ToStationId;
+                    else if (baseRoute.ToStationId == stationId)
+                        destinationStationId = baseRoute.FromStationId;
+                    else
+                    {
+                        failureResponse = ApiResponseFactory.BadRequest(_localizer["MicrobusInvalidStartStation"]);
+                        return;
+                    }
+
+                    var route = await _routeRepository.GetByStationsAsync(stationId, destinationStationId);
+                    // Match deletion's route → queue lock order before taking any queue index locks.
+                    if (route == null || await _routeRepository.LockByIdAsync(route.Id) == null)
+                    {
+                        failureResponse = ApiResponseFactory.BadRequest(_localizer["InvalidRoute"]);
+                        return;
+                    }
+
+                    var queue = await _queueRepository.LockByStationAndRouteAsync(stationId, route.Id);
+                    if (queue == null)
+                    {
+                        failureResponse = ApiResponseFactory.BadRequest(_localizer["Queue_Not_Found"]);
+                        return;
+                    }
+
+                    if (await _queueItemRepository.ExistsActiveByDriverIdAsync(payload.DriverId) ||
+                        await _queueItemRepository.ExistsActiveByMicrobusIdAsync(payload.MicrobusId))
+                    {
+                        failureResponse = ApiResponseFactory.BadRequest(_localizer["Queue_Already_In_Queue"]);
+                        return;
+                    }
+
+                    var now = DateTimeOffset.UtcNow;
+
+                    var activeTrip = await _tripRepository.GetActiveTripAsync(payload.DriverId);
+                    if (activeTrip != null)
+                    {
+                        activeTrip.Status = TripStatus.Completed;
+                        activeTrip.EndedAt = now;
+                        endedTripRouteId = activeTrip.RouteId;
+                    }
+
+                    var activeCount = await _queueItemRepository.CountActiveAsync(queue.Id);
+                    var sequence = queue.NextSequence;
+                    queue.NextSequence = checked(sequence + 1);
+
+                    var item = new QueueItem
+                    {
+                        Id = Guid.NewGuid(),
+                        QueueId = queue.Id,
+                        DriverId = payload.DriverId,
+                        MicrobusId = payload.MicrobusId,
+                        Sequence = sequence,
+                        Status = QueueStatus.Waiting,
+                        JoinedAt = now,
+                        LeftAt = null
+                    };
+
+                    await _queueItemRepository.AddAsync(item);
+
+                    committedQueueId = queue.Id;
+                    committedRouteId = route.Id;
+                    committedFromStationId = route.FromStationId;
+                    committedToStationId = route.ToStationId;
+
+                    queueResponse = _mapper.Map<QueueItemResponse>(item);
+                    queueResponse.DriverName = driver.ApplicationUser?.DisplayName ?? string.Empty;
+                    queueResponse.PlateNumber = microbus.PlateNumber;
+                    queueResponse.Position = activeCount + 1;
+                });
             }
-            #endregion
-
-            // 7. Add QueueItem
-            var item = new QueueItem
+            catch (Exception ex) when (_unitOfWork.IsUniqueConstraintViolation(ex))
             {
-                QueueId = queue.Id,
-                DriverId = payload.DriverId,
-                MicrobusId = payload.MicrobusId,
-                Position = position,
-                Status = QueueStatus.Waiting
-            };
+                return ApiResponseFactory.BadRequest(_localizer["Queue_Already_In_Queue"]);
+            }
 
+            if (failureResponse != null)
+                return failureResponse;
 
-            //var currentStation = await _unitOfWork.StationRepository.GetByIdAsync(stationId);
+            if (endedTripRouteId.HasValue)
+            {
+                _routeTrackingNotificationService.RemoveDriverEta(endedTripRouteId.Value, payload.DriverId);
+            }
 
-            await _queueItemRepository.AddAsync(item);
-            await _unitOfWork.CompleteAsync();
-
-            // 8. Push dashboard
             await _dashboardRealtimeService.PushDashboard(payload.DriverId);
+            await _queueNotificationService.NotifyDriverAdded(committedQueueId, queueResponse!);
+            await _routeTrackingNotificationService.NotifyRouteUpdated(committedRouteId);
 
-            // 9. Reload item
-            item = await _queueItemRepository.GetActiveByDriverIdAsync(item.DriverId);
-
-            var queueResponse = _mapper.Map<QueueItemResponse>(item);
-
-            // 10. Notify
-            await _queueNotificationService.NotifyDriverAdded(queue.Id, queueResponse);
-
-            // 11. Notify route subscribers (counts changed — bus arrived at station)
-            await _routeTrackingNotificationService.NotifyRouteUpdated(route.Id);
-
-            // Also notify reverse route subscribers
-            var reverseRoute = await _routeRepository.GetByStationsAsync(route.ToStationId, route.FromStationId);
+            var reverseRoute = await _routeRepository.GetByStationsAsync(committedToStationId, committedFromStationId);
             if (reverseRoute != null)
                 await _routeTrackingNotificationService.NotifyRouteUpdated(reverseRoute.Id);
+
+            if (endedTripRouteId.HasValue &&
+                endedTripRouteId.Value != committedRouteId &&
+                endedTripRouteId.Value != reverseRoute?.Id)
+            {
+                await _routeTrackingNotificationService.NotifyRouteUpdated(endedTripRouteId.Value);
+            }
 
             return ApiResponseFactory.Success(_localizer["Queue_Scan_Success"]);
         }
 
         public async Task<ApiResponse> CheckOutAtGateAsync(string qrCode)
         {
-            // 0. Decode QR
             var payload = _qrTokenService.DecryptToken(qrCode);
 
             if (payload == null)
                 return ApiResponseFactory.BadRequest(_localizer["Queue_Invalid_QR"]);
 
-            // 1. Get active queue item
-            var queueItem = await _queueItemRepository.GetActiveByDriverIdAsync(payload.DriverId);
+            ApiResponse? failureResponse = null;
+            Guid committedQueueId = Guid.Empty;
+            Guid committedRouteId = Guid.Empty;
+            Guid committedFromStationId = Guid.Empty;
+            Guid committedToStationId = Guid.Empty;
+            double committedDistanceKm = 0;
 
-            if (queueItem == null)
-                return ApiResponseFactory.BadRequest(_localizer["Queue_Driver_Not_In_Queue"]);
-
-            // 2. Get microbus (for passenger count)
-            var microbus = await _microbusRepository.GetByIdAsync(queueItem.MicrobusId);
-
-            if (microbus == null)
-                return ApiResponseFactory.NotFound(_localizer["Queue_Microbus_Not_Found"]);
-
-            // 3. The queue already holds the correct route — use it directly
-            var route = queueItem.Queue.Route;
-
-            if (route == null)
-                return ApiResponseFactory.BadRequest(_localizer["RouteNotFound"]);
-
-            Console.WriteLine(
-            $"Trip Route: {route.FromEn} -> {route.ToEn}"
-            );
-
-            // 4. Stations
-            var fromStation = await _unitOfWork.StationRepository.GetByIdAsync(route.FromStationId);
-            var toStation = await _unitOfWork.StationRepository.GetByIdAsync(route.ToStationId);
-
-            if (fromStation == null || toStation == null)
-                return ApiResponseFactory.NotFound(_localizer["StationsNotFound"]);
-
-            // 5. Create Trip
-            var trip = new Trip
+            await _unitOfWork.ExecuteInTransactionAsync(async () =>
             {
-                DriverId = payload.DriverId,
-                MicrobusId = queueItem.MicrobusId,
+                _unitOfWork.ClearTracker();
 
-                RouteId = route.Id,
+                var driver = await _unitOfWork.DriverRepository.LockByIdAsync(payload.DriverId);
+                if (driver == null)
+                {
+                    failureResponse = ApiResponseFactory.BadRequest(_localizer["Queue_Driver_Not_In_Queue"]);
+                    return;
+                }
 
-                StationId = route.FromStationId,
+                var activeRef = await _queueItemRepository.GetActiveReferenceByDriverIdAsync(payload.DriverId);
+                if (activeRef == null)
+                {
+                    failureResponse = ApiResponseFactory.BadRequest(_localizer["Queue_Driver_Not_In_Queue"]);
+                    return;
+                }
 
-                StartedAt = DateTimeOffset.UtcNow,
-                Status = TripStatus.Started,
+                if (activeRef.Value.MicrobusId != payload.MicrobusId)
+                {
+                    failureResponse = ApiResponseFactory.BadRequest(_localizer["Queue_Invalid_QR"]);
+                    return;
+                }
 
-                PassengerCount = microbus.PassengerCount,
-                TotalAmount = microbus.PassengerCount * route.Price,
-                DistanceKm = route.DistanceKm,
+                var microbus = await _microbusRepository.LockByIdAsync(activeRef.Value.MicrobusId);
+                if (microbus == null)
+                {
+                    failureResponse = ApiResponseFactory.NotFound(_localizer["Queue_Microbus_Not_Found"]);
+                    return;
+                }
 
-                StartLat = fromStation.Latitude,
-                StartLng = fromStation.Longitude,
+                var queue = await _queueRepository.LockByIdAsync(activeRef.Value.QueueId);
+                if (queue == null)
+                {
+                    failureResponse = ApiResponseFactory.BadRequest(_localizer["Queue_Not_Found"]);
+                    return;
+                }
 
-                EndLat = toStation.Latitude,
-                EndLng = toStation.Longitude,
-            };
+                var queueItem = await _queueItemRepository.GetActiveByDriverIdAsync(payload.DriverId);
+                if (queueItem == null || queueItem.QueueId != queue.Id || queueItem.MicrobusId != microbus.Id)
+                {
+                    failureResponse = ApiResponseFactory.BadRequest(_localizer["Queue_Driver_Not_In_Queue"]);
+                    return;
+                }
 
-            await _tripRepository.AddAsync(trip);
+                var route = await _routeRepository.GetByIdAsync(queue.RouteId, r => r.FromStation, r => r.ToStation);
+                if (route == null)
+                {
+                    failureResponse = ApiResponseFactory.BadRequest(_localizer["RouteNotFound"]);
+                    return;
+                }
 
-            // 6. Update queue item
-            queueItem.Status = QueueStatus.InTrip;
-            queueItem.LeftAt = DateTimeOffset.UtcNow;
+                if (route.FromStation == null || route.ToStation == null)
+                {
+                    failureResponse = ApiResponseFactory.NotFound(_localizer["StationsNotFound"]);
+                    return;
+                }
 
-            await _queueItemRepository.UpdateAsync(queueItem);
+                var now = DateTimeOffset.UtcNow;
 
-            await _unitOfWork.CompleteAsync();
+                var trip = new Trip
+                {
+                    Id = Guid.NewGuid(),
+                    DriverId = payload.DriverId,
+                    MicrobusId = queueItem.MicrobusId,
+                    RouteId = route.Id,
+                    StationId = route.FromStationId,
+                    StartedAt = now,
+                    Status = TripStatus.Started,
+                    PassengerCount = microbus.PassengerCount,
+                    TotalAmount = microbus.PassengerCount * route.Price,
+                    DistanceKm = route.DistanceKm,
+                    StartLat = route.FromStation.Latitude,
+                    StartLng = route.FromStation.Longitude,
+                    EndLat = route.ToStation.Latitude,
+                    EndLng = route.ToStation.Longitude,
+                };
 
-            // 7. Schedule auto trip ending
+                await _tripRepository.AddAsync(trip);
+
+                queueItem.Status = QueueStatus.InTrip;
+                queueItem.LeftAt = now;
+
+                committedQueueId = queue.Id;
+                committedRouteId = route.Id;
+                committedFromStationId = route.FromStationId;
+                committedToStationId = route.ToStationId;
+                committedDistanceKm = route.DistanceKm;
+            });
+
+            if (failureResponse != null)
+                return failureResponse;
+
             const double MinBusSpeedKmPerHour = 30;
-
-            var estimatedDuration =
-                TimeSpan.FromHours(route.DistanceKm / MinBusSpeedKmPerHour);
-
-            Console.WriteLine($"Distance: {route.DistanceKm}");
-            Console.WriteLine($"ETA: {estimatedDuration}");
-            Console.WriteLine($"Now: {DateTime.UtcNow}");
-            Console.WriteLine($"Run At: {DateTime.UtcNow + estimatedDuration}");
+            var estimatedDuration = TimeSpan.FromHours(committedDistanceKm / MinBusSpeedKmPerHour);
 
             _backgroundJobClient.Schedule<ITripService>(
                 x => x.EndTripAsync(payload.DriverId),
                 estimatedDuration);
 
-            // 8. Dashboard
             await _dashboardRealtimeService.PushDashboard(payload.DriverId);
+            await _queueNotificationService.NotifyDriverRemoved(committedQueueId, payload.DriverId);
+            await _routeTrackingNotificationService.NotifyRouteUpdated(committedRouteId);
 
-            // 9. Queue realtime
-            await _queueNotificationService.NotifyDriverRemoved(
-                queueItem.QueueId,
-                payload.DriverId);
-
-            // 10. Route realtime — notify both directions
-            //     route.Id = departure route (e.g. Minya → Deir Mawas)
-            //     reverse  = arrival route   (e.g. Deir Mawas → Minya)
-            //     so subscribers at BOTH stations get updated counts
-            await _routeTrackingNotificationService.NotifyRouteUpdated(route.Id);
-
-            var reverseRoute = await _routeRepository.GetByStationsAsync(route.ToStationId, route.FromStationId);
+            var reverseRoute = await _routeRepository.GetByStationsAsync(committedToStationId, committedFromStationId);
             if (reverseRoute != null)
                 await _routeTrackingNotificationService.NotifyRouteUpdated(reverseRoute.Id);
 

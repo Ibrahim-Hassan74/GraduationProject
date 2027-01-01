@@ -18,7 +18,7 @@ namespace SmartMicrobus.Infrastructure.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "8.0.23")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -324,6 +324,11 @@ namespace SmartMicrobus.Infrastructure.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<long>("NextSequence")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(1L);
+
                     b.Property<Guid>("RouteId")
                         .HasColumnType("uniqueidentifier");
 
@@ -358,22 +363,29 @@ namespace SmartMicrobus.Infrastructure.Data.Migrations
                     b.Property<Guid>("MicrobusId")
                         .HasColumnType("uniqueidentifier");
 
-                    b.Property<int>("Position")
-                        .HasColumnType("int");
-
                     b.Property<Guid>("QueueId")
                         .HasColumnType("uniqueidentifier");
+
+                    b.Property<long>("Sequence")
+                        .HasColumnType("bigint")
+                        .HasColumnName("Position");
 
                     b.Property<int>("Status")
                         .HasColumnType("int");
 
                     b.HasKey("Id");
 
-                    b.HasIndex("DriverId");
+                    b.HasIndex(new[] { "DriverId" }, "IX_QueueItems_Active_DriverId")
+                        .IsUnique()
+                        .HasFilter("[LeftAt] IS NULL AND [Status] IN (1, 2)");
 
-                    b.HasIndex("MicrobusId");
+                    b.HasIndex(new[] { "MicrobusId" }, "IX_QueueItems_Active_MicrobusId")
+                        .IsUnique()
+                        .HasFilter("[LeftAt] IS NULL AND [Status] IN (1, 2)");
 
-                    b.HasIndex("QueueId");
+                    b.HasIndex(new[] { "QueueId", "Sequence" }, "IX_QueueItems_Active_QueueId_Position")
+                        .IsUnique()
+                        .HasFilter("[LeftAt] IS NULL AND [Status] IN (1, 2)");
 
                     b.ToTable("QueueItems");
                 });

@@ -13,7 +13,7 @@ namespace SmartMicrobus.Core.Domain.Entities
         public Guid MicrobusId { get; set; }
         public Microbus Microbus { get; set; } = null!;
 
-        public int Position { get; set; }
+        public long Sequence { get; set; }
 
         public QueueStatus Status { get; set; } = QueueStatus.Waiting;
 

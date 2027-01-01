@@ -15,6 +15,8 @@ namespace SmartMicrobus.Core.ServiceContracts.Drivers
 
         Task<ApiResponseWithData<IEnumerable<QueueItemResponse>>> GetMyQueueAsync(Guid driverId);
 
+        Task<ApiResponse> SkipAsync(Guid driverId);
+
         Task ResetDailyQueueAsync(PerformContext? context = null);
         Task<ApiResponse> GetDriverByPlateNumber(string plateNumber);
     }
