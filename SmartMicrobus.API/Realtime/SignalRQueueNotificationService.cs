@@ -5,27 +5,13 @@ using SmartMicrobus.Core.ServiceContracts.Notification;
 
 namespace SmartMicrobus.API.Realtime
 {
-    public class SignalRQueueNotificationService : IQueueNotificationService
+    public class SignalRQueueNotificationService(IHubContext<DriverQueueHub> hub, ProtectedHubSessions sessions)
+        : IQueueNotificationService
     {
-        private readonly IHubContext<DriverQueueHub> _hubContext;
+        public Task NotifyDriverAdded(Guid queueId, QueueItemResponse driver) =>
+            sessions.SendAsync(hub, queueId.ToString(), "DriverAdded", driver);
 
-        public SignalRQueueNotificationService(IHubContext<DriverQueueHub> hubContext)
-        {
-            _hubContext = hubContext;
-        }
-
-        public async Task NotifyDriverAdded(Guid queueId, QueueItemResponse driver)
-        {
-            await _hubContext.Clients
-                .Group(queueId.ToString())
-                .SendAsync("DriverAdded", driver);
-        }
-
-        public async Task NotifyDriverRemoved(Guid queueId, Guid driverId)
-        {
-            await _hubContext.Clients
-                .Group(queueId.ToString())
-                .SendAsync("DriverRemoved", driverId);
-        }
+        public Task NotifyDriverRemoved(Guid queueId, Guid driverId) =>
+            sessions.SendAsync(hub, queueId.ToString(), "DriverRemoved", driverId);
     }
 }

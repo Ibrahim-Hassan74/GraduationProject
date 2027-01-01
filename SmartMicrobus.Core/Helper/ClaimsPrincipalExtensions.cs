@@ -18,5 +18,8 @@ namespace SmartMicrobus.Core.Helper
     public static class CustomClaims
     {
         public const string StationId = "station_id";
+        public const string ManagerStationId = "StationId";
+        public const string AuthVersion = "auth_version";
+        public const string RememberMe = "remember_me";
     }
 }

@@ -452,9 +452,12 @@ namespace SmartMicrobus.Core.Services.Manager
             staff.User.UserName = dto.PhoneNumber;
             staff.IsActive = dto.IsActive;
 
-            await userManager.UpdateAsync(staff.User);
-            await unitOfWork.StaffRepository.UpdateAsync(staff);
-            await unitOfWork.CompleteAsync();
+            var updateResult = await userManager.UpdateAsync(staff.User);
+            if (!updateResult.Succeeded)
+            {
+                var errors = string.Join(", ", updateResult.Errors.Select(e => e.Description));
+                return ApiResponseFactory.BadRequest($"Failed to update staff: {errors}");
+            }
 
             return ApiResponseFactory.Success("Staff updated successfully.");
         }
@@ -474,9 +477,12 @@ namespace SmartMicrobus.Core.Services.Manager
             staff.User.UserName = staff.User.PhoneNumber;
             staff.User.PhoneNumberConfirmed = false;
 
-            await userManager.UpdateAsync(staff.User);
-            await unitOfWork.StaffRepository.UpdateAsync(staff);
-            await unitOfWork.CompleteAsync();
+            var updateResult = await userManager.UpdateAsync(staff.User);
+            if (!updateResult.Succeeded)
+            {
+                var errors = string.Join(", ", updateResult.Errors.Select(e => e.Description));
+                return ApiResponseFactory.BadRequest($"Failed to delete staff: {errors}");
+            }
 
             return ApiResponseFactory.Success("Staff deleted successfully.");
         }

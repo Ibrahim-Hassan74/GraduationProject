@@ -34,6 +34,8 @@ namespace SmartMicrobus.Core.Services.Account
         private readonly IConfiguration _configuration;
         private readonly IStringLocalizer<AuthService> _localizer;
         private readonly ICustomWhatsAppService _customWhatsAppService;
+        private readonly IAuthSessionValidator _authSessionValidator;
+        private readonly TimeProvider _timeProvider;
         public AuthService(UserManager<ApplicationUser> userManager,
             SignInManager<ApplicationUser> signInManager,
             IJwtService jwtService,
@@ -45,7 +47,9 @@ namespace SmartMicrobus.Core.Services.Account
             IMapper mapper,
             IConfiguration configuration,
             IStringLocalizer<AuthService> localizer,
-            ICustomWhatsAppService customWhatsAppService)
+            ICustomWhatsAppService customWhatsAppService,
+            IAuthSessionValidator authSessionValidator,
+            TimeProvider? timeProvider = null)
         {
             _userManager = userManager;
             _signInManager = signInManager;
@@ -61,6 +65,8 @@ namespace SmartMicrobus.Core.Services.Account
             _configuration = configuration;
             _localizer = localizer;
             _customWhatsAppService = customWhatsAppService;
+            _authSessionValidator = authSessionValidator;
+            _timeProvider = timeProvider ?? TimeProvider.System;
         }
 
         // Parse stored token format:
@@ -233,10 +239,25 @@ namespace SmartMicrobus.Core.Services.Account
                 );
             }
 
+            if (user.IsDeleted)
+            {
+                return ApiResponseFactory.Forbidden(
+                    _localizer["Login_Not_Allowed"]
+                );
+            }
+
             if (!user.PhoneNumberConfirmed)
             {
                 return ApiResponseFactory.Unauthorized(
                     _localizer["Login_Phone_Not_Confirmed"]
+                );
+            }
+
+            var now = _timeProvider.GetUtcNow();
+            if (user.LockoutEnd.HasValue && user.LockoutEnd.Value > now)
+            {
+                return ApiResponseFactory.Forbidden(
+                    _localizer["Login_User_Locked"]
                 );
             }
 
@@ -267,12 +288,33 @@ namespace SmartMicrobus.Core.Services.Account
                 );
             }
 
-            var jwtResponse = await _jwtService.CreateJwtToken(user, loginDTO.RememberMe) as ApiSuccessResponse;
+            var snapshot = await _unitOfWork.UserRepository.GetAuthSessionSnapshotAsync(user.Id);
+            if (snapshot is null || snapshot.AuthVersion != user.AuthVersion ||
+                !snapshot.IsAccountEligible(_timeProvider.GetUtcNow()))
+            {
+                return ApiResponseFactory.Forbidden(
+                    _localizer["Login_Not_Allowed"]
+                );
+            }
 
-            user.RefreshToken = jwtResponse?.RefreshToken;
+            var jwtResponse = await _jwtService.CreateJwtToken(user, loginDTO.RememberMe) as ApiSuccessResponse;
+            if (jwtResponse is null)
+            {
+                return ApiResponseFactory.InternalServerError("Failed to generate authentication token.");
+            }
+
+            user.RefreshTokenHash = AuthTokenHelper.HashRefreshToken(jwtResponse.RefreshToken);
             user.RefreshTokenExpirationDateTime = jwtResponse.RefreshTokenExpirationDateTime;
 
-            await _userManager.UpdateAsync(user);
+            var updateResult = await _userManager.UpdateAsync(user);
+            if (!updateResult.Succeeded)
+            {
+                return ApiResponseFactory.Failure(
+                    _localizer["Login_Not_Allowed"],
+                    409,
+                    updateResult.Errors.Select(e => e.Description).ToArray()
+                );
+            }
 
             return jwtResponse;
         }
@@ -442,16 +484,7 @@ namespace SmartMicrobus.Core.Services.Account
                     _localizer["Logout_UserId_Required"]
                 );
 
-            var user = await _userManager.FindByIdAsync(userId.ToString());
-
-            if (user != null)
-            {
-                user.RefreshToken = null;
-                user.RefreshTokenExpirationDateTime = DateTimeOffset.MinValue;
-
-                await _userManager.UpdateAsync(user);
-            }
-
+            await _unitOfWork.UserRepository.RevokeUserSessionsAsync(userId);
             await _signInManager.SignOutAsync();
 
             return ApiResponseFactory.Success(
@@ -461,9 +494,30 @@ namespace SmartMicrobus.Core.Services.Account
 
         public async Task<ApiResponse> RefreshTokenAsync(TokenModel model)
         {
+            if (model is null)
+            {
+                return ApiResponseFactory.Failure(
+                    _localizer["RefreshToken_Invalid_Token"],
+                    400,
+                    _localizer["RefreshToken_Access_Invalid"]
+                );
+            }
+
             var validationResult = ValidationHelper.ModelValidation(model);
             if (!validationResult.Success)
                 return validationResult;
+
+            if (string.IsNullOrWhiteSpace(model.Token) ||
+                string.IsNullOrWhiteSpace(model.RefreshToken) ||
+                model.Token.Length > AuthTokenHelper.MaxAccessTokenLength ||
+                model.RefreshToken.Length > AuthTokenHelper.MaxRefreshTokenLength)
+            {
+                return ApiResponseFactory.Failure(
+                    _localizer["RefreshToken_Invalid_Token"],
+                    400,
+                    _localizer["RefreshToken_Access_Invalid"]
+                );
+            }
 
             ClaimsPrincipal? principal;
 
@@ -471,7 +525,7 @@ namespace SmartMicrobus.Core.Services.Account
             {
                 principal = _jwtService.GetPrincipalFromJwtToken(model.Token);
             }
-            catch (SecurityTokenException)
+            catch (Exception ex) when (ex is SecurityTokenException or ArgumentException or FormatException)
             {
                 return ApiResponseFactory.Failure(
                     _localizer["RefreshToken_Invalid_Token"],
@@ -487,27 +541,37 @@ namespace SmartMicrobus.Core.Services.Account
                     _localizer["RefreshToken_Access_Invalid"]
                 );
 
-            var phone = principal.FindFirstValue(ClaimTypes.MobilePhone);
-
-            if (string.IsNullOrWhiteSpace(phone))
+            if (!AuthTokenHelper.TryGetValidatedUserId(principal, out var userId) ||
+                !AuthTokenHelper.TryGetValidatedAuthVersion(principal, out var version))
                 return ApiResponseFactory.Failure(
                     _localizer["RefreshToken_Invalid_Token"],
                     400,
                     _localizer["RefreshToken_Claim_Missing"]
                 );
 
-            var user = await _userManager.Users
-                .SingleOrDefaultAsync(x => x.PhoneNumber == phone);
-
-            if (user is null)
+            if (!await _authSessionValidator.IsValidAsync(principal))
                 return ApiResponseFactory.Failure(
-                    _localizer["RefreshToken_User_Not_Found"],
-                    404,
-                    _localizer["RefreshToken_User_Not_Exist"]
+                    _localizer["RefreshToken_Invalid_Token"],
+                    401,
+                    _localizer["RefreshToken_Access_Invalid"]
                 );
 
-            if (user.RefreshToken != model.RefreshToken ||
-                user.RefreshTokenExpirationDateTime <= DateTimeOffset.UtcNow)
+            var user = await _unitOfWork.UserRepository.GetUserForRefreshAsync(userId);
+            var now = _timeProvider.GetUtcNow();
+
+            if (user is null || user.AuthVersion != version ||
+                string.IsNullOrEmpty(user.RefreshTokenHash) ||
+                user.RefreshTokenExpirationDateTime <= now)
+            {
+                return ApiResponseFactory.Failure(
+                    _localizer["RefreshToken_Invalid_Refresh"],
+                    400,
+                    _localizer["RefreshToken_Invalid_Or_Expired"]
+                );
+            }
+
+            var presentedRefreshTokenHash = AuthTokenHelper.HashRefreshToken(model.RefreshToken);
+            if (!AuthTokenHelper.FixedTimeHexEquals(user.RefreshTokenHash, presentedRefreshTokenHash))
             {
                 return ApiResponseFactory.Failure(
                     _localizer["RefreshToken_Invalid_Refresh"],
@@ -517,15 +581,33 @@ namespace SmartMicrobus.Core.Services.Account
             }
 
             bool rememberMe =
-                bool.TryParse(principal.FindFirst("remember_me")?.Value, out var rm) && rm;
+                bool.TryParse(principal.FindFirst(CustomClaims.RememberMe)?.Value, out var rm) && rm;
 
             var authResponse = await _jwtService.CreateJwtToken(user, rememberMe) as ApiSuccessResponse;
+            if (authResponse is null)
+            {
+                return ApiResponseFactory.InternalServerError("Failed to generate authentication token.");
+            }
 
-            // Rotate refresh token
-            user.RefreshToken = authResponse?.RefreshToken;
-            user.RefreshTokenExpirationDateTime = authResponse.RefreshTokenExpirationDateTime;
+            var newRefreshTokenHash = AuthTokenHelper.HashRefreshToken(authResponse.RefreshToken);
 
-            await _userManager.UpdateAsync(user);
+            var rotated = await _unitOfWork.UserRepository.TryRotateRefreshTokenAsync(
+                user.Id,
+                user.AuthVersion,
+                user.RefreshTokenHash,
+                user.ConcurrencyStamp,
+                newRefreshTokenHash,
+                authResponse.RefreshTokenExpirationDateTime,
+                _timeProvider.GetUtcNow());
+
+            if (!rotated)
+            {
+                return ApiResponseFactory.Failure(
+                    _localizer["RefreshToken_Invalid_Refresh"],
+                    400,
+                    _localizer["RefreshToken_Invalid_Or_Expired"]
+                );
+            }
 
             authResponse.Success = true;
             authResponse.StatusCode = 200;
@@ -605,7 +687,7 @@ namespace SmartMicrobus.Core.Services.Account
 
             var user = await _userManager.FindByIdAsync(dto.UserId.ToString());
 
-            if (user is null)
+            if (user is null || user.IsDeleted)
                 return ApiResponseFactory.NotFound(
                     _localizer["RefreshToken_User_Not_Found"]
                 );
@@ -703,6 +785,13 @@ namespace SmartMicrobus.Core.Services.Account
 
         public async Task<ApiResponse> DeleteAccountAsync(string userId)
         {
+            if (!Guid.TryParse(userId, out _))
+            {
+                return ApiResponseFactory.NotFound(
+                    _localizer["RefreshToken_User_Not_Found"]
+                );
+            }
+
             var user = await _userManager.FindByIdAsync(userId);
 
             if (user == null)
@@ -719,6 +808,7 @@ namespace SmartMicrobus.Core.Services.Account
             user.UserName = user.PhoneNumber;
             user.PhoneNumberConfirmed = false;
             user.EmailConfirmed = false;
+            user.RevokeSessions();
 
             var result = await _userManager.UpdateAsync(user);
 
@@ -778,7 +868,10 @@ namespace SmartMicrobus.Core.Services.Account
 
         public async Task<ApplicationUserResponse> GetUserByIdAsync(string userId)
         {
-            var user = await _userManager.Users.Include(u => u.Photo).FirstOrDefaultAsync(x => x.Id == Guid.Parse(userId));
+            if (!Guid.TryParse(userId, out var parsedUserId))
+                return null;
+
+            var user = await _userManager.Users.Include(u => u.Photo).FirstOrDefaultAsync(x => x.Id == parsedUserId);
             if (user == null) return null;
 
             var response = _mapper.Map<ApplicationUserResponse>(user);

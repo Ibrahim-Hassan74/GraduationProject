@@ -4,10 +4,11 @@ using Microsoft.Extensions.Localization;
 using Microsoft.IdentityModel.Tokens;
 using SmartMicrobus.Core.Domain.IdentityEntities;
 using SmartMicrobus.Core.DTO.Common;
+using SmartMicrobus.Core.Enums;
 using SmartMicrobus.Core.Helper;
 using SmartMicrobus.Core.RepositoryContracts;
-using SmartMicrobus.Core.Enums;
 using SmartMicrobus.Core.ServiceContracts.Common;
+using System.Globalization;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Security.Cryptography;
@@ -22,42 +23,59 @@ namespace SmartMicrobus.Core.Services.Common
         private readonly UserManager<ApplicationUser> _userManager;
         private readonly IStringLocalizer<JwtService> _localizer;
         private readonly IUnitOfWork _unitOfWork;
+        private readonly TimeProvider _timeProvider;
 
-        public JwtService(IConfiguration configuration, UserManager<ApplicationUser> userManager, IStringLocalizer<JwtService> localizer, IUnitOfWork unitOfWork)
+        public JwtService(
+            IConfiguration configuration,
+            UserManager<ApplicationUser> userManager,
+            IStringLocalizer<JwtService> localizer,
+            IUnitOfWork unitOfWork,
+            TimeProvider? timeProvider = null)
         {
             _configuration = configuration;
             _userManager = userManager;
             _localizer = localizer;
             _unitOfWork = unitOfWork;
+            _timeProvider = timeProvider ?? TimeProvider.System;
         }
 
         /// <inheritdoc/>
         public async Task<ApiResponse> CreateJwtToken(ApplicationUser user, bool rememberMe)
         {
-            // Create a DateTime object representing the token expiration time by adding the number of minutes specified in the configuration to the current UTC time.
-            DateTime expiration = DateTime.UtcNow.AddMinutes(Convert.ToDouble(_configuration["Jwt:EXPIRATION_MINUTES"]));
-            var refreshTokenExpiryMinutes = rememberMe
-                    ? Convert.ToDouble(_configuration["RefreshToken:LONG_EXPIRATION_MINUTES"])
-                    : Convert.ToDouble(_configuration["RefreshToken:EXPIRATION_MINUTES"]);
+            ArgumentNullException.ThrowIfNull(user);
 
-            // Create an array of Claim objects representing the user's claims, such as their ID, name, email, etc.
-            List<Claim> claims = new List<Claim>
+            if (user.AuthVersion == Guid.Empty)
             {
-                 new Claim(JwtRegisteredClaimNames.Sub, user.Id.ToString()), //Subject (user id)
-                 new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()), //JWT unique ID
-                 new Claim(JwtRegisteredClaimNames.Iat,
-                    new DateTimeOffset(DateTime.UtcNow).ToUnixTimeSeconds().ToString(), ClaimValueTypes.Integer64), //Issued at (date and time of token generation)
-                 new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()), //Unique name identifier of the user Id
-                 new Claim(ClaimTypes.MobilePhone, user.PhoneNumber), //Email of the user
-                 new Claim("remember_me", rememberMe.ToString().ToLower())
-             };
-            
+                throw new InvalidOperationException("User authentication version must be initialized before creating a token.");
+            }
 
+            var now = _timeProvider.GetUtcNow();
+            var jwtExpirationMinutes = Convert.ToDouble(_configuration["Jwt:EXPIRATION_MINUTES"], CultureInfo.InvariantCulture);
+            var expiration = now.AddMinutes(jwtExpirationMinutes);
+            var refreshTokenExpiryMinutes = rememberMe
+                ? Convert.ToDouble(_configuration["RefreshToken:LONG_EXPIRATION_MINUTES"], CultureInfo.InvariantCulture)
+                : Convert.ToDouble(_configuration["RefreshToken:EXPIRATION_MINUTES"], CultureInfo.InvariantCulture);
+
+            List<Claim> claims =
+            [
+                new Claim(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
+                new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()),
+                new Claim(JwtRegisteredClaimNames.Iat,
+                    now.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Integer64),
+                new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
+                new Claim(CustomClaims.AuthVersion, user.AuthVersion.ToString()),
+                new Claim(CustomClaims.RememberMe, rememberMe.ToString().ToLowerInvariant())
+            ];
+
+            if (!string.IsNullOrWhiteSpace(user.PhoneNumber))
+            {
+                claims.Add(new Claim(ClaimTypes.MobilePhone, user.PhoneNumber));
+            }
 
             var audienceClaims = _configuration.GetSection("Jwt:Audiences").Get<string[]>();
             if (audienceClaims is not null)
             {
-                foreach (var aud in audienceClaims)
+                foreach (var aud in audienceClaims.Where(a => !string.IsNullOrWhiteSpace(a)))
                 {
                     claims.Add(new Claim(JwtRegisteredClaimNames.Aud, aud));
                 }
@@ -69,47 +87,48 @@ namespace SmartMicrobus.Core.Services.Common
                 claims.Add(new Claim(ClaimTypes.Role, role));
             }
 
-            if(roles.Contains(UserRole.Staff.ToString()))
+            if (roles.Any(r => string.Equals(r, UserRole.Staff.ToString(), StringComparison.OrdinalIgnoreCase)))
             {
                 var staff = await _unitOfWork.StaffRepository.GetStaffByUserId(user.Id);
-                
+
                 if (staff != null)
                 {
                     claims.Add(new Claim(CustomClaims.StationId, staff.StationId.ToString()));
                 }
             }
 
-            if(roles.Contains(UserRole.Manager.ToString()))
+            if (roles.Any(r => string.Equals(r, UserRole.Manager.ToString(), StringComparison.OrdinalIgnoreCase)))
             {
                 var manager = await _unitOfWork.ManagerRepository.GetByIdAsync(user.Id);
 
                 if (manager != null)
                 {
-                    claims.Add(new Claim("StationId", manager.StationId.ToString()));
+                    claims.Add(new Claim(CustomClaims.ManagerStationId, manager.StationId.ToString()));
                 }
             }
 
-            // Create a SymmetricSecurityKey object using the key specified in the configuration.
-            SymmetricSecurityKey securityKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_configuration["Jwt:Key"]));
+            var key = _configuration["Jwt:Key"];
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                throw new InvalidOperationException("JWT signing key is not configured.");
+            }
 
-            // Create a SigningCredentials object with the security key and the HMACSHA256 algorithm.
-            SigningCredentials signingCredentials = new SigningCredentials(securityKey, SecurityAlgorithms.HmacSha256);
+            var securityKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(key));
+            var signingCredentials = new SigningCredentials(securityKey, SecurityAlgorithms.HmacSha256);
 
-            // Create a JwtSecurityToken object with the given issuer, audience, claims, expiration, and signing credentials.
-            JwtSecurityToken tokenGenerator = new JwtSecurityToken(
+            var tokenGenerator = new JwtSecurityToken(
                 issuer: _configuration["Jwt:Issuer"],
                 claims: claims,
-                expires: expiration,
+                notBefore: now.UtcDateTime,
+                expires: expiration.UtcDateTime,
                 signingCredentials: signingCredentials
             );
 
-            // Create a JwtSecurityTokenHandler object and use it to write the token as a string.
-            JwtSecurityTokenHandler tokenHandler = new JwtSecurityTokenHandler();
+            var tokenHandler = new JwtSecurityTokenHandler();
             string token = tokenHandler.WriteToken(tokenGenerator);
 
-            var refreshTokenExpiry = DateTimeOffset.UtcNow.AddMinutes(refreshTokenExpiryMinutes);
+            var refreshTokenExpiry = now.AddMinutes(refreshTokenExpiryMinutes);
 
-            // Create and return an AuthenticationResponse object containing the token, user email, user name, and token expiration time.
             return new ApiSuccessResponse()
             {
                 Token = token,
@@ -125,41 +144,59 @@ namespace SmartMicrobus.Core.Services.Common
         }
 
         /// <summary>
-        /// Create Refresh Token (base 64 string of random number)
+        /// Create Refresh Token (base 64 string of random high-entropy bytes)
         /// </summary>
         /// <returns>Refresh Token</returns>
-        private string GenerateRefreshToken()
+        private static string GenerateRefreshToken()
         {
-            byte[] bytes = new byte[64];
-            using var rng = RandomNumberGenerator.Create();
-            rng.GetBytes(bytes);
+            byte[] bytes = RandomNumberGenerator.GetBytes(64);
             return Convert.ToBase64String(bytes);
         }
+
         /// <inheritdoc/>
         public ClaimsPrincipal? GetPrincipalFromJwtToken(string? token)
         {
-            var tokenValidationParameters = new TokenValidationParameters
+            if (string.IsNullOrWhiteSpace(token) || token.Length > AuthTokenHelper.MaxAccessTokenLength)
             {
-                ValidateIssuer = true,
-                ValidateAudience = true,
-                ValidateIssuerSigningKey = true,
-                ValidateLifetime = false,
-                ValidIssuer = _configuration["Jwt:Issuer"],
-                ValidAudiences = _configuration.GetSection("Jwt:Audiences").Get<List<string>>(),
-                IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_configuration["Jwt:Key"])),
-                RoleClaimType = ClaimTypes.Role
-            };
+                return null;
+            }
 
-            JwtSecurityTokenHandler jwtSecurityTokenHandler = new JwtSecurityTokenHandler();
-            ClaimsPrincipal claimsPrincipal =
-                jwtSecurityTokenHandler.ValidateToken(token, tokenValidationParameters, out SecurityToken securityToken);
+            var tokenValidationParameters = AuthTokenHelper.CreateTokenValidationParameters(
+                _configuration,
+                validateLifetime: false,
+                timeProvider: _timeProvider);
+
+            var jwtSecurityTokenHandler = new JwtSecurityTokenHandler();
+            if (!jwtSecurityTokenHandler.CanReadToken(token))
+            {
+                throw new SecurityTokenException(_localizer["Token_Invalid"]);
+            }
+
+            ClaimsPrincipal claimsPrincipal;
+            SecurityToken securityToken;
+            try
+            {
+                claimsPrincipal = jwtSecurityTokenHandler.ValidateToken(
+                    token,
+                    tokenValidationParameters,
+                    out securityToken);
+            }
+            catch (SecurityTokenException)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is ArgumentException or FormatException)
+            {
+                throw new SecurityTokenException(_localizer["Token_Invalid"], ex);
+            }
 
             if (securityToken is not JwtSecurityToken jwtSecurityToken ||
-                !jwtSecurityToken.Header.Alg.Equals(SecurityAlgorithms.HmacSha256, StringComparison.InvariantCultureIgnoreCase))
+                !string.Equals(jwtSecurityToken.Header.Alg, SecurityAlgorithms.HmacSha256, StringComparison.Ordinal) ||
+                !string.IsNullOrEmpty(jwtSecurityToken.Header.Enc) ||
+                jwtSecurityToken.Payload.Expiration is null ||
+                jwtSecurityToken.ValidFrom > _timeProvider.GetUtcNow().UtcDateTime)
             {
-                throw new SecurityTokenException(
-                    _localizer["Token_Invalid"]
-                );
+                throw new SecurityTokenException(_localizer["Token_Invalid"]);
             }
 
             return claimsPrincipal;
